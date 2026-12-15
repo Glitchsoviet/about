@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import html
 import json
 import logging
 import os
@@ -327,8 +328,8 @@ def _progress_text(context: ContextTypes.DEFAULT_TYPE, text: str) -> str:
         n = steps.index(key) + 1
     else:
         return text
-    bar = "▰" * n + "▱" * (total - n)
-    return f"{bar} {n}/{total}\n\n{text}"
+    bar = "▰▰" * n + "▱▱" * (total - n)
+    return f"<code>{bar}</code> {n}/{total}\n\n{html.escape(text, quote=False)}"
 
 
 def _prev_target(context: ContextTypes.DEFAULT_TYPE) -> Optional[str]:
@@ -567,13 +568,19 @@ async def _flow_edit(
                 message_id=message_id,
                 text=text,
                 reply_markup=reply_markup,
+                parse_mode="HTML",
             )
             return
         except Exception:
             logger.debug("Не удалось обновить сообщение диалога", exc_info=True)
     if chat_id:
         try:
-            sent = await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+            sent = await context.bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                reply_markup=reply_markup,
+                parse_mode="HTML",
+            )
             sent_chat, sent_mid = _extract_ids(sent)
             if sent_chat and sent_mid:
                 context.user_data["flow_chat_id"] = sent_chat
