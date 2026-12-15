@@ -5,6 +5,8 @@ import csv
 import json
 import logging
 import os
+import re
+import secrets
 import sys
 import time
 import warnings
@@ -13,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.constants import ChatAction
 from telegram.ext import (
     ApplicationBuilder,
     CallbackQueryHandler,
@@ -38,9 +41,10 @@ LOG_FILE = BASE_DIR / "bot_log.txt"
 EXPORT_PATH = DATA_DIR / "applications.csv"
 EXPORT_BACKUP_PATH = DATA_DIR / "applications.csv.bak"
 
-BOT_VERSION = "3.0.0"
+BOT_VERSION = "4.0.0"
 RATE_LIMIT_MAX = 20
 RATE_LIMIT_WINDOW = 60.0
+TOTAL_STEPS = 5
 SKIP_MARKERS = {"-", "пропуск", "skip", "нет", "no", "0", ""}
 DEMO_VALUES = {"", "demo"}
 
@@ -48,12 +52,24 @@ STEP_CONSENT = "consent"
 STEP_NAME = "name"
 STEP_PHONE = "phone"
 STEP_SERVICE = "service"
+STEP_DETAIL = "detail"
+STEP_EXTRA = "extra"
 STEP_BUDGET = "budget"
 STEP_COMMENT = "comment"
 STEP_CONFIRM = "confirm"
 
+STEP_PROGRESS = {
+    STEP_NAME: 1,
+    STEP_PHONE: 2,
+    STEP_SERVICE: 3,
+    STEP_DETAIL: 3,
+    STEP_BUDGET: 4,
+    STEP_COMMENT: 5,
+    STEP_CONFIRM: 5,
+}
+
 CSV_HEADER = [
-    "дата", "имя", "телефон", "услуга", "бюджет", "комментарий",
+    "дата", "имя", "телефон", "услуга", "детали", "бюджет", "комментарий",
     "telegram_id", "username",
 ]
 
@@ -122,6 +138,10 @@ def load_config() -> Dict[str, Any]:
     data.setdefault("service_name", "Услуги")
     data.setdefault("card_title", "Новая заявка")
     data.setdefault("confirm_prompt", "Подтвердить отправку заявки?")
+    data.setdefault(
+        "phone_error",
+        "Неверный номер. Введите телефон в формате +7 999 123-45-67 или 8 999 123-45-67.",
+    )
     data.setdefault("start_message", data["messages"].get("start", "Нажмите /start"))
     data.setdefault("button_application", "Оставить заявку")
     data.setdefault("button_faq", "Частые вопросы")
@@ -134,6 +154,8 @@ def load_config() -> Dict[str, Any]:
     data.setdefault("consent_button_yes", "Согласен")
     data.setdefault("consent_button_no", "Не согласен")
     data.setdefault("privacy_url", "")
+    if isinstance(data.get("questions"), dict):
+        data["questions"].setdefault("detail", "Уточните задачу:")
     data.setdefault("faq", [])
     if not isinstance(data.get("faq"), list):
         data["faq"] = []
@@ -226,33 +248,160 @@ def _user_info(user: Any) -> Dict[str, Any]:
     }
 
 
-def build_card(config: Dict[str, Any], answers: Dict[str, Any], user_info: Dict[str, Any]) -> str:
+def normalize_phone(raw: str) -> Optional[str]:
+    value = (raw or "").strip()
+    if not value or not re.fullmatch(r"[+\d\s().\-]+", value):
+        return None
+    digits = re.sub(r"\D", "", value)
+    if value.startswith("+"):
+        if 8 <= len(digits) <= 15:
+            return "+" + digits
+        return None
+    if len(digits) == 11 and digits[0] in ("7", "8"):
+        local = digits[1:]
+    elif len(digits) == 10:
+        local = digits
+    else:
+        return None
+    if local[0] not in "3489":
+        return None
+    return "+7" + local
+
+
+def build_card(
+    config: Dict[str, Any],
+    answers: Dict[str, Any],
+    user_info: Dict[str, Any],
+    number: Optional[str] = None,
+) -> str:
+    title = str(config.get("card_title", "Новая заявка"))
+    if number:
+        title = f"{title} №{number}"
     lines = [
-        str(config.get("card_title", "Новая заявка")),
+        title,
         f"Услуга: {config.get('service_name', 'Услуги')}",
         f"Клиент: {user_info.get('name', '-')} (ID: {user_info.get('id', '-')})",
         f"Имя: {answers.get('name', '-')}",
         f"Телефон: {answers.get('phone', '-')}",
         f"Услуга: {answers.get('service_label', '-')}",
+    ]
+    for item in answers.get("detail_lines") or []:
+        lines.append(str(item))
+    lines.extend([
         f"Бюджет: {answers.get('budget_label', '-')}",
         f"Комментарий: {answers.get('comment') or '(без комментария)'}",
         f"Время: {now_str()}",
-    ]
+    ])
     return "\n".join(lines)
 
 
+def _service_steps(context: ContextTypes.DEFAULT_TYPE) -> List[Dict[str, Any]]:
+    steps = context.user_data.get("service_steps")
+    return steps if isinstance(steps, list) else []
+
+
+def _flow_steps(context: ContextTypes.DEFAULT_TYPE) -> List[str]:
+    extras = [f"extra:{i}" for i in range(len(_service_steps(context)))]
+    return [STEP_NAME, STEP_PHONE, STEP_SERVICE, *extras, STEP_BUDGET, STEP_COMMENT, STEP_CONFIRM]
+
+
+def _question_steps(context: ContextTypes.DEFAULT_TYPE) -> List[str]:
+    extras = [f"extra:{i}" for i in range(len(_service_steps(context)))]
+    return [STEP_NAME, STEP_PHONE, STEP_SERVICE, *extras, STEP_BUDGET, STEP_COMMENT]
+
+
+def _current_step_key(context: ContextTypes.DEFAULT_TYPE) -> Optional[str]:
+    step = context.user_data.get("step")
+    if step == STEP_EXTRA:
+        return f"extra:{int(context.user_data.get('extra_index', 0))}"
+    return step
+
+
+def _progress_text(context: ContextTypes.DEFAULT_TYPE, text: str) -> str:
+    key = _current_step_key(context)
+    steps = _question_steps(context)
+    total = len(steps)
+    if key == STEP_CONFIRM:
+        n = total
+    elif key in steps:
+        n = steps.index(key) + 1
+    else:
+        return text
+    bar = "▰" * n + "▱" * (total - n)
+    return f"{bar} {n}/{total}\n\n{text}"
+
+
+def _prev_target(context: ContextTypes.DEFAULT_TYPE) -> Optional[str]:
+    flow = _flow_steps(context)
+    key = _current_step_key(context)
+    if key not in flow:
+        return None
+    idx = flow.index(key)
+    return STEP_CONSENT if idx == 0 else flow[idx - 1]
+
+
+def _answers(context: ContextTypes.DEFAULT_TYPE) -> Dict[str, Any]:
+    detail_lines: List[str] = []
+    extra_answers = context.user_data.get("extra_answers") or {}
+    for step in _service_steps(context):
+        value = extra_answers.get(step.get("key"))
+        if value:
+            detail_lines.append(f"{step.get('title') or 'Детали'}: {value}")
+    return {
+        "name": context.user_data.get("name", "-"),
+        "phone": context.user_data.get("phone", "-"),
+        "service_label": context.user_data.get("service_label", "-"),
+        "detail_lines": detail_lines,
+        "budget_label": context.user_data.get("budget_label", "-"),
+        "comment": context.user_data.get("comment") or "",
+    }
+
+
+def _nav_row() -> List[InlineKeyboardButton]:
+    return [InlineKeyboardButton("⬅️ Назад", callback_data="back:prev")]
+
+
 def _service_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
+    rows = [
         [InlineKeyboardButton(s["label"], callback_data=f"svc:{s['key']}")]
         for s in config["services"]
-    ])
+    ]
+    rows.append(_nav_row())
+    return InlineKeyboardMarkup(rows)
 
 
 def _budget_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
+    rows = [
         [InlineKeyboardButton(b["label"], callback_data=f"bud:{b['key']}")]
         for b in config["budgets"]
+    ]
+    rows.append(_nav_row())
+    return InlineKeyboardMarkup(rows)
+
+
+def _name_keyboard(context: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+    rows: List[List[InlineKeyboardButton]] = []
+    name_hint = str((context.user_data.get("user_info") or {}).get("name", "")).strip()
+    if name_hint and name_hint != "Пользователь":
+        rows.append([InlineKeyboardButton(f"👤 {name_hint[:28]}", callback_data="name:auto")])
+    rows.append(_nav_row())
+    return InlineKeyboardMarkup(rows)
+
+
+def _comment_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Пропустить", callback_data="skip:comment")],
+        _nav_row(),
     ])
+
+
+def _extra_keyboard(step_def: Dict[str, Any], index: int) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(option["label"], callback_data=f"ext:{index}:{option['key']}")]
+        for option in step_def.get("options", [])
+    ]
+    rows.append(_nav_row())
+    return InlineKeyboardMarkup(rows)
 
 
 def _consent_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
@@ -269,10 +418,13 @@ def _consent_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
 
 
 def _confirm_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("Да, отправить", callback_data="conf:yes"),
-        InlineKeyboardButton("Отмена", callback_data="conf:no"),
-    ]])
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("Да, отправить", callback_data="conf:yes"),
+            InlineKeyboardButton("Отмена", callback_data="conf:no"),
+        ],
+        _nav_row(),
+    ])
 
 
 def _admin_keyboard(user_info: Dict[str, Any]) -> InlineKeyboardMarkup:
@@ -306,6 +458,42 @@ def _faq_answer_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
     ]])
 
 
+def _step_view(context: ContextTypes.DEFAULT_TYPE) -> tuple[str, Optional[InlineKeyboardMarkup]]:
+    step = context.user_data.get("step")
+    questions = CONFIG.get("questions", {})
+    if step == STEP_CONSENT:
+        text = str(CONFIG.get("consent_text", ""))
+        privacy_url = str(CONFIG.get("privacy_url", "")).strip()
+        if privacy_url:
+            text = f"{text}\n\nПолитика конфиденциальности: {privacy_url}"
+        return text, _consent_keyboard(CONFIG)
+    if step == STEP_NAME:
+        return _progress_text(context, questions.get("name", "Как вас зовут?")), _name_keyboard(context)
+    if step == STEP_PHONE:
+        return _progress_text(context, questions.get("phone", "Ваш телефон для связи:")), InlineKeyboardMarkup([_nav_row()])
+    if step == STEP_SERVICE:
+        return _progress_text(context, questions.get("service", "Что нужно сделать?")), _service_keyboard(CONFIG)
+    if step == STEP_EXTRA:
+        extras = _service_steps(context)
+        index = int(context.user_data.get("extra_index", 0))
+        if 0 <= index < len(extras):
+            item = extras[index]
+            question = str(item.get("question") or questions.get("detail", "Уточните задачу:"))
+            if item.get("options"):
+                return _progress_text(context, question), _extra_keyboard(item, index)
+            return _progress_text(context, question), InlineKeyboardMarkup([_nav_row()])
+        return _progress_text(context, questions.get("detail", "Уточните задачу:")), InlineKeyboardMarkup([_nav_row()])
+    if step == STEP_BUDGET:
+        return _progress_text(context, questions.get("budget", "Ваш бюджет на проект:")), _budget_keyboard(CONFIG)
+    if step == STEP_COMMENT:
+        return _progress_text(context, questions.get("comment", "Комментарий к заявке (можно пропустить)")), _comment_keyboard()
+    if step == STEP_CONFIRM:
+        card = build_card(CONFIG, _answers(context), context.user_data.get("user_info") or {})
+        prompt = CONFIG.get("confirm_prompt", "Подтвердить отправку заявки?")
+        return _progress_text(context, f"{prompt}\n\n{card}"), _confirm_keyboard()
+    return "Чтобы оставить заявку, нажмите /start.", None
+
+
 async def _edit_or_send(
     query: Any,
     context: ContextTypes.DEFAULT_TYPE,
@@ -323,19 +511,123 @@ async def _edit_or_send(
         await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
 
 
+def _extract_ids(message: Any) -> tuple[Optional[int], Optional[int]]:
+    if message is None:
+        return None, None
+    chat_id = getattr(message, "chat_id", None)
+    if chat_id is None:
+        chat = getattr(message, "chat", None)
+        chat_id = getattr(chat, "id", None)
+    return chat_id, getattr(message, "message_id", None)
+
+
+async def _delete_message(context: ContextTypes.DEFAULT_TYPE, chat_id: Any, message_id: Any) -> None:
+    if not chat_id or not message_id:
+        return
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except Exception:
+        pass
+
+
+async def _delete_flow(context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat_id = context.user_data.get("flow_chat_id")
+    message_id = context.user_data.get("flow_msg_id")
+    await _delete_message(context, chat_id, message_id)
+    context.user_data.pop("flow_chat_id", None)
+    context.user_data.pop("flow_msg_id", None)
+
+
+async def _delete_incoming(context: ContextTypes.DEFAULT_TYPE, update: Update) -> None:
+    chat_id, message_id = _extract_ids(update.message)
+    await _delete_message(context, chat_id, message_id)
+
+
+async def _typing(context: ContextTypes.DEFAULT_TYPE, chat_id: Any) -> None:
+    if not chat_id:
+        return
+    try:
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+    except Exception:
+        pass
+
+
+async def _flow_edit(
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    reply_markup: Optional[InlineKeyboardMarkup] = None,
+) -> None:
+    chat_id = context.user_data.get("flow_chat_id")
+    message_id = context.user_data.get("flow_msg_id")
+    await _typing(context, chat_id)
+    if chat_id and message_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                reply_markup=reply_markup,
+            )
+            return
+        except Exception:
+            logger.debug("Не удалось обновить сообщение диалога", exc_info=True)
+    if chat_id:
+        try:
+            sent = await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+            sent_chat, sent_mid = _extract_ids(sent)
+            if sent_chat and sent_mid:
+                context.user_data["flow_chat_id"] = sent_chat
+                context.user_data["flow_msg_id"] = sent_mid
+        except Exception:
+            logger.exception("Не удалось отправить сообщение")
+
+
+def _clear_state(context: ContextTypes.DEFAULT_TYPE, keep_flow: bool = False) -> None:
+    chat_id = context.user_data.get("flow_chat_id")
+    message_id = context.user_data.get("flow_msg_id")
+    context.user_data.clear()
+    if keep_flow and chat_id and message_id:
+        context.user_data["flow_chat_id"] = chat_id
+        context.user_data["flow_msg_id"] = message_id
+
+
+async def _show_step(context: ContextTypes.DEFAULT_TYPE, step: Optional[str] = None) -> None:
+    if step is not None:
+        context.user_data["step"] = step
+    text, keyboard = _step_view(context)
+    await _flow_edit(context, text, keyboard)
+
+
+async def _advance_after_extra(context: ContextTypes.DEFAULT_TYPE, index: int) -> None:
+    extras = _service_steps(context)
+    if index + 1 < len(extras):
+        context.user_data["extra_index"] = index + 1
+        await _show_step(context, STEP_EXTRA)
+    else:
+        await _show_step(context, STEP_BUDGET)
+
+
 async def _begin_flow(update: Update, context: ContextTypes.DEFAULT_TYPE, query: Any) -> None:
+    clicked_chat, clicked_mid = _extract_ids(query.message)
+    old_chat = context.user_data.get("flow_chat_id")
+    old_mid = context.user_data.get("flow_msg_id")
+    if old_chat and old_mid and (old_chat, old_mid) != (clicked_chat, clicked_mid):
+        await _delete_message(context, old_chat, old_mid)
     context.user_data.clear()
     context.user_data["user_info"] = _user_info(query.from_user or update.effective_user)
     context.user_data["consent"] = False
     context.user_data["step"] = STEP_CONSENT
-    text = str(CONFIG.get("consent_text", ""))
-    privacy_url = str(CONFIG.get("privacy_url", "")).strip()
-    if privacy_url:
-        text = f"{text}\n\nПолитика конфиденциальности: {privacy_url}"
-    await _edit_or_send(query, context, text, reply_markup=_consent_keyboard(CONFIG))
+    if clicked_chat and clicked_mid:
+        context.user_data["flow_chat_id"] = clicked_chat
+        context.user_data["flow_msg_id"] = clicked_mid
+    else:
+        chat_id = query.from_user.id if query.from_user else update.effective_chat.id
+        context.user_data["flow_chat_id"] = chat_id
+    await _show_step(context)
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _delete_flow(context)
     context.user_data.clear()
     context.user_data["user_info"] = _user_info(update.effective_user)
     keyboard = InlineKeyboardMarkup([[
@@ -344,15 +636,24 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             callback_data="app:start",
         )
     ]])
-    await update.effective_message.reply_text(
+    sent = await update.effective_message.reply_text(
         CONFIG.get("start_message", CONFIG["messages"]["start"]),
         reply_markup=keyboard,
     )
+    chat_id, message_id = _extract_ids(sent)
+    if not chat_id and update.effective_chat:
+        chat_id = update.effective_chat.id
+    if chat_id and message_id:
+        context.user_data["flow_chat_id"] = chat_id
+        context.user_data["flow_msg_id"] = message_id
+    await _delete_incoming(context, update)
 
 
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _delete_flow(context)
     context.user_data.clear()
     await update.effective_message.reply_text(CONFIG["messages"]["cancel"])
+    await _delete_incoming(context, update)
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -425,11 +726,13 @@ async def cmd_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             for record in applications:
                 answers = record.get("answers", {})
                 user_info = record.get("user_info", {})
+                details = "; ".join(answers.get("detail_lines") or []) or answers.get("detail_label", "")
                 writer.writerow([
                     record.get("timestamp", ""),
                     answers.get("name", ""),
                     answers.get("phone", ""),
                     answers.get("service_label", ""),
+                    details,
                     answers.get("budget_label", ""),
                     answers.get("comment", ""),
                     user_info.get("id", ""),
@@ -496,53 +799,96 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     text = message.text.strip()
 
     if step == STEP_NAME:
-        if not text:
-            await message.reply_text("Пожалуйста, введите имя.")
+        if not text or len(text) > 100:
+            await _delete_incoming(context, update)
+            question = CONFIG["questions"].get("name", "Как вас зовут?")
+            await _flow_edit(
+                context,
+                _progress_text(context, f"Имя должно быть от 1 до 100 символов.\n\n{question}"),
+                _name_keyboard(context),
+            )
             return
         context.user_data["name"] = text
-        context.user_data["step"] = STEP_PHONE
-        await message.reply_text(CONFIG["questions"]["phone"])
+        await _delete_incoming(context, update)
+        await _show_step(context, STEP_PHONE)
         return
 
     if step == STEP_PHONE:
-        if not text:
-            await message.reply_text("Пожалуйста, введите телефон.")
+        phone = normalize_phone(text)
+        await _delete_incoming(context, update)
+        if not phone:
+            question = CONFIG["questions"].get("phone", "Ваш телефон для связи:")
+            error = CONFIG.get(
+                "phone_error",
+                "Неверный номер. Введите телефон в формате +7 999 123-45-67 или 8 999 123-45-67.",
+            )
+            await _flow_edit(
+                context,
+                _progress_text(context, f"{error}\n\n{question}"),
+                InlineKeyboardMarkup([_nav_row()]),
+            )
             return
-        context.user_data["phone"] = text
-        context.user_data["step"] = STEP_SERVICE
-        await message.reply_text(
-            CONFIG["questions"]["service"],
-            reply_markup=_service_keyboard(CONFIG),
-        )
+        context.user_data["phone"] = phone
+        await _show_step(context, STEP_SERVICE)
+        return
+
+    if step == STEP_EXTRA:
+        extras = _service_steps(context)
+        index = int(context.user_data.get("extra_index", 0))
+        if not (0 <= index < len(extras)):
+            await _delete_incoming(context, update)
+            await _show_step(context, STEP_BUDGET)
+            return
+        item = extras[index]
+        if item.get("options"):
+            await _delete_incoming(context, update)
+            question = item.get("question", "Выберите вариант:")
+            await _flow_edit(
+                context,
+                _progress_text(context, f"Выберите вариант кнопкой.\n\n{question}"),
+                _extra_keyboard(item, index),
+            )
+            return
+        if not text or len(text) > 300:
+            await _delete_incoming(context, update)
+            question = item.get("question", "Уточните задачу:")
+            await _flow_edit(
+                context,
+                _progress_text(context, f"Напишите ответ (до 300 символов).\n\n{question}"),
+                InlineKeyboardMarkup([_nav_row()]),
+            )
+            return
+        context.user_data.setdefault("extra_answers", {})[item["key"]] = text
+        await _delete_incoming(context, update)
+        await _advance_after_extra(context, index)
         return
 
     if step == STEP_COMMENT:
         if text.lower() in SKIP_MARKERS:
             text = ""
-        context.user_data["comment"] = text
-        context.user_data["step"] = STEP_CONFIRM
-        answers = {
-            "name": context.user_data.get("name", "-"),
-            "phone": context.user_data.get("phone", "-"),
-            "service_label": context.user_data.get("service_label", "-"),
-            "budget_label": context.user_data.get("budget_label", "-"),
-            "comment": context.user_data.get("comment") or "",
-        }
-        user_info = context.user_data.get("user_info") or _user_info(update.effective_user)
-        card = build_card(CONFIG, answers, user_info)
-        prompt = CONFIG.get("confirm_prompt", "Подтвердить отправку заявки?")
-        await message.reply_text(
-            f"{prompt}\n\n{card}",
-            reply_markup=_confirm_keyboard(),
-        )
+        context.user_data["comment"] = text[:500]
+        await _delete_incoming(context, update)
+        await _show_step(context, STEP_CONFIRM)
         return
 
     if step in (STEP_SERVICE, STEP_BUDGET, STEP_CONFIRM):
-        await message.reply_text("Пожалуйста, выберите вариант кнопкой под сообщением.")
+        await _delete_incoming(context, update)
+        text_view, keyboard = _step_view(context)
+        await _flow_edit(
+            context,
+            f"{text_view}\n\n⚠️ Выберите вариант кнопкой под сообщением.",
+            keyboard,
+        )
         return
 
     if step == STEP_CONSENT:
-        await message.reply_text("Нажмите «Согласен» или «Не согласен» под сообщением.")
+        await _delete_incoming(context, update)
+        text_view, keyboard = _step_view(context)
+        await _flow_edit(
+            context,
+            f"{text_view}\n\n⚠️ Нажмите «Согласен» или «Не согласен».",
+            keyboard,
+        )
         return
 
     await message.reply_text("Чтобы оставить заявку, нажмите /start.")
@@ -675,6 +1021,42 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     step = context.user_data.get("step")
+    if step is None:
+        await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+        return
+
+    if data == "back:prev":
+        target = _prev_target(context)
+        if not target:
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            return
+        await query.answer()
+        if target == STEP_CONSENT:
+            context.user_data["consent"] = False
+            await _show_step(context, STEP_CONSENT)
+        elif target.startswith("extra:"):
+            try:
+                index = int(target.split(":", 1)[1])
+            except ValueError:
+                index = 0
+            context.user_data["extra_index"] = index
+            await _show_step(context, STEP_EXTRA)
+        else:
+            await _show_step(context, target)
+        return
+
+    if data == "name:auto":
+        if step != STEP_NAME:
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            return
+        name = str((context.user_data.get("user_info") or {}).get("name", "")).strip()
+        if not name or name == "Пользователь":
+            await query.answer("Не удалось взять имя из профиля. Введите вручную.", show_alert=True)
+            return
+        await query.answer("Имя подставлено из Telegram")
+        context.user_data["name"] = name[:100]
+        await _show_step(context, STEP_PHONE)
+        return
 
     if data.startswith("consent:"):
         if step != STEP_CONSENT:
@@ -683,14 +1065,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         if data == "consent:yes":
             context.user_data["consent"] = True
-            context.user_data["step"] = STEP_NAME
-            await _edit_or_send(query, context, CONFIG["questions"]["name"])
+            await _show_step(context, STEP_NAME)
         else:
-            context.user_data.clear()
-            await _edit_or_send(
-                query, context,
+            await _flow_edit(
+                context,
                 "Хорошо, данные не сохраняю. Если надумаете — напишите /start",
             )
+            _clear_state(context, keep_flow=True)
         return
 
     if data.startswith("svc:"):
@@ -701,18 +1082,52 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         key = data.split(":", 1)[1]
         service = next((s for s in CONFIG["services"] if str(s.get("key")) == key), None)
         if not service:
-            await _edit_or_send(
-                query, context,
-                "Вариант недоступен. Нажмите /start, чтобы начать заново.",
-            )
+            await _flow_edit(context, "Вариант недоступен. Нажмите /start, чтобы начать заново.")
             return
         context.user_data["service_key"] = service["key"]
         context.user_data["service_label"] = service.get("label", key)
-        context.user_data["step"] = STEP_BUDGET
-        await _edit_or_send(
-            query, context, CONFIG["questions"]["budget"],
-            reply_markup=_budget_keyboard(CONFIG),
+        steps = service.get("steps") or []
+        context.user_data["service_steps"] = steps if isinstance(steps, list) else []
+        context.user_data["extra_answers"] = {}
+        context.user_data.pop("extra_index", None)
+        if context.user_data["service_steps"]:
+            context.user_data["extra_index"] = 0
+            await _show_step(context, STEP_EXTRA)
+        else:
+            await _show_step(context, STEP_BUDGET)
+        return
+
+    if data.startswith("ext:"):
+        if step != STEP_EXTRA:
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            return
+        parts = data.split(":")
+        if len(parts) != 3:
+            await query.answer("Некорректная кнопка", show_alert=True)
+            return
+        try:
+            index = int(parts[1])
+        except ValueError:
+            await query.answer("Некорректная кнопка", show_alert=True)
+            return
+        extras = _service_steps(context)
+        current_index = int(context.user_data.get("extra_index", 0))
+        if index != current_index or not (0 <= index < len(extras)):
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            return
+        item = extras[index]
+        option = next(
+            (o for o in item.get("options", []) if str(o.get("key")) == parts[2]),
+            None,
         )
+        if not option:
+            await query.answer("Вариант недоступен", show_alert=True)
+            return
+        await query.answer()
+        context.user_data.setdefault("extra_answers", {})[item["key"]] = option.get(
+            "label", option.get("key")
+        )
+        await _advance_after_extra(context, index)
         return
 
     if data.startswith("bud:"):
@@ -723,15 +1138,20 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         key = data.split(":", 1)[1]
         budget = next((b for b in CONFIG["budgets"] if str(b.get("key")) == key), None)
         if not budget:
-            await _edit_or_send(
-                query, context,
-                "Вариант недоступен. Нажмите /start, чтобы начать заново.",
-            )
+            await _flow_edit(context, "Вариант недоступен. Нажмите /start, чтобы начать заново.")
             return
         context.user_data["budget_key"] = budget["key"]
         context.user_data["budget_label"] = budget.get("label", key)
-        context.user_data["step"] = STEP_COMMENT
-        await _edit_or_send(query, context, CONFIG["questions"]["comment"])
+        await _show_step(context, STEP_COMMENT)
+        return
+
+    if data == "skip:comment":
+        if step != STEP_COMMENT:
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            return
+        await query.answer()
+        context.user_data["comment"] = ""
+        await _show_step(context, STEP_CONFIRM)
         return
 
     if data.startswith("conf:"):
@@ -740,25 +1160,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return
         await query.answer()
         if data == "conf:no":
-            context.user_data.clear()
-            await _edit_or_send(query, context, CONFIG["messages"]["cancel"])
+            await _flow_edit(context, CONFIG["messages"]["cancel"])
+            _clear_state(context, keep_flow=True)
             return
         if not context.user_data.get("consent"):
-            context.user_data.clear()
-            await _edit_or_send(
-                query, context,
+            await _flow_edit(
+                context,
                 "Нужно согласие на обработку персональных данных. Начните заново через /start",
             )
+            _clear_state(context, keep_flow=True)
             return
-        answers = {
-            "name": context.user_data.get("name", "-"),
-            "phone": context.user_data.get("phone", "-"),
-            "service_label": context.user_data.get("service_label", "-"),
-            "budget_label": context.user_data.get("budget_label", "-"),
-            "comment": context.user_data.get("comment") or "",
-        }
+        answers = _answers(context)
         user_info = context.user_data.get("user_info") or _user_info(query.from_user)
+        number = secrets.token_hex(2).upper()
         record = {
+            "id": number,
             "timestamp": now_str(),
             "user_info": user_info,
             "answers": answers,
@@ -770,7 +1186,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             saved = False
             logger.exception("Не удалось сохранить заявку")
 
-        card = build_card(CONFIG, answers, user_info)
+        card = build_card(CONFIG, answers, user_info, number=number)
         admin_raw = os.getenv("ADMIN_CHAT_ID", "").strip()
         admin_sent = False
         try:
@@ -784,14 +1200,12 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception:
             logger.exception("Не удалось отправить заявку администратору")
 
-        context.user_data.clear()
         if saved or admin_sent:
-            await _edit_or_send(query, context, CONFIG["messages"]["received"])
+            final_text = f"✅ Заявка №{number} принята.\n\n{CONFIG['messages']['received']}"
         else:
-            await _edit_or_send(
-                query, context,
-                "Не удалось отправить заявку. Попробуйте позже или напишите /start.",
-            )
+            final_text = "Не удалось отправить заявку. Попробуйте позже или напишите /start."
+        await _flow_edit(context, final_text)
+        _clear_state(context, keep_flow=True)
         return
 
     await query.answer()
@@ -828,6 +1242,20 @@ def _demo_choose(options: List[Dict[str, str]], prompt: str) -> Dict[str, str]:
     sys.exit(1)
 
 
+def _demo_ask_phone(prompt: str, config: Dict[str, Any]) -> str:
+    error = config.get(
+        "phone_error",
+        "Неверный номер. Введите телефон в формате +7 999 123-45-67 или 8 999 123-45-67.",
+    )
+    for _ in range(3):
+        phone = normalize_phone(_demo_ask(prompt))
+        if phone:
+            return phone
+        print(error)
+    print("Не удалось ввести телефон.")
+    sys.exit(1)
+
+
 def run_demo(config: Dict[str, Any]) -> None:
     print("Демо-режим: диалог без подключения к Telegram.")
     consent_text = str(config.get("consent_text", ""))
@@ -845,8 +1273,17 @@ def run_demo(config: Dict[str, Any]) -> None:
         return
 
     name = _demo_ask(config["questions"]["name"] + " ")
-    phone = _demo_ask(config["questions"]["phone"] + " ")
+    phone = _demo_ask_phone(config["questions"]["phone"] + " ", config)
     service = _demo_choose(config["services"], config["questions"]["service"])
+    detail_lines: List[str] = []
+    for item in service.get("steps") or []:
+        title = item.get("title") or "Детали"
+        question = item.get("question") or config["questions"].get("detail", "Уточните задачу:")
+        if item.get("options"):
+            value = _demo_choose(item["options"], question)["label"]
+        else:
+            value = _demo_ask(question + " ")
+        detail_lines.append(f"{title}: {value}")
     budget = _demo_choose(config["budgets"], config["questions"]["budget"])
     comment = _demo_ask(config["questions"]["comment"] + " ", required=False)
     if comment.lower() in SKIP_MARKERS:
@@ -856,11 +1293,13 @@ def run_demo(config: Dict[str, Any]) -> None:
         "name": name,
         "phone": phone,
         "service_label": service["label"],
+        "detail_lines": detail_lines,
         "budget_label": budget["label"],
         "comment": comment,
     }
     user_info = {"id": 0, "name": "demo_user", "username": ""}
-    card = build_card(config, answers, user_info)
+    number = secrets.token_hex(2).upper()
+    card = build_card(config, answers, user_info, number=number)
     confirm = _demo_ask(
         f"{config.get('confirm_prompt', 'Подтвердить отправку заявки?')} (да/нет): "
     ).lower()
@@ -870,6 +1309,7 @@ def run_demo(config: Dict[str, Any]) -> None:
         print("-" * 40)
         try:
             save_application({
+                "id": number,
                 "timestamp": now_str(),
                 "user_info": user_info,
                 "answers": answers,
@@ -877,6 +1317,7 @@ def run_demo(config: Dict[str, Any]) -> None:
         except Exception:
             logger.exception("Не удалось сохранить заявку")
             sys.exit(1)
+        print(f"✅ Заявка №{number} принята.")
         print(config["messages"]["received"])
         print(f"Заявка сохранена в {APPLICATIONS_PATH}")
     else:
