@@ -10,12 +10,13 @@ import re
 import secrets
 import sys
 import time
+import urllib.request
 import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReactionTypeEmoji, Update
 from telegram.constants import ChatAction
 from telegram.ext import (
     ApplicationBuilder,
@@ -42,7 +43,7 @@ LOG_FILE = BASE_DIR / "bot_log.txt"
 EXPORT_PATH = DATA_DIR / "applications.csv"
 EXPORT_BACKUP_PATH = DATA_DIR / "applications.csv.bak"
 
-BOT_VERSION = "4.0.0"
+BOT_VERSION = "5.0.0"
 RATE_LIMIT_MAX = 20
 RATE_LIMIT_WINDOW = 60.0
 TOTAL_STEPS = 5
@@ -71,8 +72,29 @@ STEP_PROGRESS = {
 
 CSV_HEADER = [
     "дата", "имя", "телефон", "услуга", "детали", "бюджет", "комментарий",
-    "telegram_id", "username",
+    "telegram_id", "username", "статус",
 ]
+
+TYPING_DELAY = 0.2
+
+STATUS_TRANSITIONS = {
+    "new": {"accepted": "✅ Принять", "rejected": "❌ Отклонить"},
+    "accepted": {"in_progress": "🛠 В работу", "rejected": "❌ Отклонить"},
+    "in_progress": {"done": "🏁 Выполнена", "rejected": "❌ Отклонить"},
+    "done": {},
+    "rejected": {"new": "↩️ Вернуть"},
+}
+
+STEP_REACTIONS = {
+    STEP_CONSENT: "🔐",
+    STEP_NAME: "👤",
+    STEP_PHONE: "📞",
+    STEP_SERVICE: "🧩",
+    STEP_EXTRA: "⚙️",
+    STEP_BUDGET: "💰",
+    STEP_COMMENT: "💬",
+    STEP_CONFIRM: "📝",
+}
 
 logger = logging.getLogger("application_bot")
 CONFIG: Dict[str, Any] = {}
@@ -155,6 +177,18 @@ def load_config() -> Dict[str, Any]:
     data.setdefault("consent_button_yes", "Согласен")
     data.setdefault("consent_button_no", "Не согласен")
     data.setdefault("privacy_url", "")
+    data.setdefault("webhook_url", "")
+    if not isinstance(data.get("statuses"), dict):
+        data["statuses"] = {}
+    defaults_statuses = {
+        "new": {"label": "🟡 Новая", "client": "🟡 Заявка №{number} отправлена.\nСтатус: Новая\n\n{received}"},
+        "accepted": {"label": "🔵 Принята", "client": "🔵 Заявка №{number} принята.\nСтатус: Принята"},
+        "in_progress": {"label": "🟠 В работе", "client": "🟠 Заявка №{number} в работе.\nСтатус: В работе"},
+        "done": {"label": "🟢 Выполнена", "client": "🟢 Заявка №{number} выполнена.\nСтатус: Выполнена"},
+        "rejected": {"label": "🔴 Отклонена", "client": "🔴 Заявка №{number} отклонена.\nСтатус: Отклонена"},
+    }
+    for key, value in defaults_statuses.items():
+        data["statuses"].setdefault(key, value)
     if isinstance(data.get("questions"), dict):
         data["questions"].setdefault("detail", "Уточните задачу:")
     data.setdefault("faq", [])
@@ -208,6 +242,97 @@ def save_application(record: Dict[str, Any]) -> None:
     applications.append(record)
     write_applications(applications)
     logger.info("Заявка сохранена (всего: %d)", len(applications))
+
+
+def update_application(number: Any, **changes: Any) -> Optional[Dict[str, Any]]:
+    applications = load_applications()
+    for record in applications:
+        if str(record.get("id", "")) == str(number):
+            record.update(changes)
+            write_applications(applications)
+            return record
+    return None
+
+
+def _status_info(status: str) -> Dict[str, Any]:
+    statuses = CONFIG.get("statuses") or {}
+    info = statuses.get(status)
+    if isinstance(info, dict):
+        return info
+    return {"label": status, "client": f"Заявка №{{number}}: {status}"}
+
+
+def _status_label(status: str) -> str:
+    return str(_status_info(status).get("label", status))
+
+
+def _client_status_text(record: Dict[str, Any]) -> str:
+    status = str(record.get("status") or "new")
+    info = _status_info(status)
+    template = str(info.get("client") or "Заявка №{number}: {label}")
+    try:
+        return template.format(
+            number=record.get("id", ""),
+            received=CONFIG.get("messages", {}).get("received", ""),
+            label=info.get("label", status),
+        )
+    except Exception:
+        return f"Заявка №{record.get('id', '')}: {info.get('label', status)}"
+
+
+def _admin_card_text(record: Dict[str, Any]) -> str:
+    answers = record.get("answers", {})
+    user_info = record.get("user_info", {})
+    number = str(record.get("id", "")) or None
+    return build_card(
+        CONFIG,
+        answers,
+        user_info,
+        number=number,
+        status=_status_label(str(record.get("status") or "new")),
+    )
+
+
+def _webhook_notify(record: Dict[str, Any]) -> None:
+    url = str(CONFIG.get("webhook_url", "")).strip()
+    if not url:
+        return
+
+    def send() -> None:
+        body = json.dumps(record, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10):
+            pass
+
+    async def runner() -> None:
+        try:
+            await asyncio.to_thread(send)
+        except Exception:
+            logger.exception("Не удалось отправить заявку в вебхук")
+
+    try:
+        asyncio.create_task(runner())
+    except RuntimeError:
+        logger.warning("Вебхук пропущен: нет активного event loop")
+
+
+def _find_service(key: str) -> Optional[Dict[str, Any]]:
+    return next(
+        (s for s in CONFIG.get("services", []) if str(s.get("key")) == str(key)),
+        None,
+    )
+
+
+def _find_application_by_number(number: str) -> Optional[Dict[str, Any]]:
+    for record in reversed(load_applications()):
+        if str(record.get("id", "")) == str(number):
+            return record
+    return None
 
 
 def _rate_limited(user_id: int) -> bool:
@@ -274,6 +399,7 @@ def build_card(
     answers: Dict[str, Any],
     user_info: Dict[str, Any],
     number: Optional[str] = None,
+    status: Optional[str] = None,
 ) -> str:
     title = str(config.get("card_title", "Новая заявка"))
     if number:
@@ -291,8 +417,10 @@ def build_card(
     lines.extend([
         f"Бюджет: {answers.get('budget_label', '-')}",
         f"Комментарий: {answers.get('comment') or '(без комментария)'}",
-        f"Время: {now_str()}",
     ])
+    if status:
+        lines.append(f"Статус: {status}")
+    lines.append(f"Время: {now_str()}")
     return "\n".join(lines)
 
 
@@ -428,12 +556,18 @@ def _confirm_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
-def _admin_keyboard(user_info: Dict[str, Any]) -> InlineKeyboardMarkup:
-    uid = user_info.get("id", 0)
-    return InlineKeyboardMarkup([[
-        InlineKeyboardButton("Связаться", callback_data=f"lead:contact:{uid}"),
-        InlineKeyboardButton("Принять", callback_data=f"lead:accept:{uid}"),
-    ]])
+def _admin_keyboard(record: Dict[str, Any]) -> InlineKeyboardMarkup:
+    key = record.get("id") or (record.get("user_info") or {}).get("id", 0)
+    status = str(record.get("status") or "new")
+    rows: List[List[InlineKeyboardButton]] = []
+    status_buttons = [
+        InlineKeyboardButton(label, callback_data=f"lead:set:{key}:{next_status}")
+        for next_status, label in STATUS_TRANSITIONS.get(status, {}).items()
+    ]
+    if status_buttons:
+        rows.append(status_buttons)
+    rows.append([InlineKeyboardButton("💬 Связаться", callback_data=f"lead:contact:{key}")])
+    return InlineKeyboardMarkup(rows)
 
 
 def _faq_list_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
@@ -459,6 +593,32 @@ def _faq_answer_keyboard(config: Dict[str, Any]) -> InlineKeyboardMarkup:
     ]])
 
 
+def _service_preview_text(service: Dict[str, Any]) -> str:
+    lines = [f"🧩 {service.get('label', '')}"]
+    description = str(service.get("description") or "").strip()
+    if description:
+        lines.extend(["", description])
+    price = str(service.get("price") or "").strip()
+    term = str(service.get("term") or "").strip()
+    if price or term:
+        lines.append("")
+        if price:
+            lines.append(f"Цена: {price}")
+        if term:
+            lines.append(f"Срок: {term}")
+    lines.extend(["", "Выбрать эту услугу?"])
+    return "\n".join(lines)
+
+
+def _service_preview_keyboard(service: Dict[str, Any]) -> InlineKeyboardMarkup:
+    key = str(service.get("key", ""))
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Выбрать", callback_data=f"pick:{key}")],
+        [InlineKeyboardButton("🔁 Другие услуги", callback_data="svc:list")],
+        _nav_row(),
+    ])
+
+
 def _step_view(context: ContextTypes.DEFAULT_TYPE) -> tuple[str, Optional[InlineKeyboardMarkup]]:
     step = context.user_data.get("step")
     questions = CONFIG.get("questions", {})
@@ -473,7 +633,21 @@ def _step_view(context: ContextTypes.DEFAULT_TYPE) -> tuple[str, Optional[Inline
     if step == STEP_PHONE:
         return _progress_text(context, questions.get("phone", "Ваш телефон для связи:")), InlineKeyboardMarkup([_nav_row()])
     if step == STEP_SERVICE:
-        return _progress_text(context, questions.get("service", "Что нужно сделать?")), _service_keyboard(CONFIG)
+        preview_key = context.user_data.get("preview_service")
+        if preview_key:
+            service = _find_service(str(preview_key))
+            if service:
+                return _progress_text(context, _service_preview_text(service)), _service_preview_keyboard(service)
+            context.user_data.pop("preview_service", None)
+        question = str(questions.get("service", "Что нужно сделать?"))
+        service_lines = [
+            f"• {item.get('label', item.get('key', ''))} — {item.get('price')}"
+            for item in CONFIG.get("services", [])
+            if item.get("price")
+        ]
+        if service_lines:
+            question = question + "\n\n" + "\n".join(service_lines)
+        return _progress_text(context, question), _service_keyboard(CONFIG)
     if step == STEP_EXTRA:
         extras = _service_steps(context)
         index = int(context.user_data.get("extra_index", 0))
@@ -553,6 +727,24 @@ async def _typing(context: ContextTypes.DEFAULT_TYPE, chat_id: Any) -> None:
         pass
 
 
+async def _react(
+    context: ContextTypes.DEFAULT_TYPE,
+    chat_id: Any,
+    message_id: Any,
+    emoji: Optional[str],
+) -> None:
+    if not chat_id or not message_id or not emoji:
+        return
+    try:
+        await context.bot.set_message_reaction(
+            chat_id=chat_id,
+            message_id=message_id,
+            reaction=[ReactionTypeEmoji(emoji)],
+        )
+    except Exception:
+        pass
+
+
 async def _flow_edit(
     context: ContextTypes.DEFAULT_TYPE,
     text: str,
@@ -561,6 +753,8 @@ async def _flow_edit(
     chat_id = context.user_data.get("flow_chat_id")
     message_id = context.user_data.get("flow_msg_id")
     await _typing(context, chat_id)
+    if chat_id and TYPING_DELAY > 0:
+        await asyncio.sleep(TYPING_DELAY)
     if chat_id and message_id:
         try:
             await context.bot.edit_message_text(
@@ -603,6 +797,13 @@ async def _show_step(context: ContextTypes.DEFAULT_TYPE, step: Optional[str] = N
         context.user_data["step"] = step
     text, keyboard = _step_view(context)
     await _flow_edit(context, text, keyboard)
+    emoji = STEP_REACTIONS.get(context.user_data.get("step"))
+    await _react(
+        context,
+        context.user_data.get("flow_chat_id"),
+        context.user_data.get("flow_msg_id"),
+        emoji,
+    )
 
 
 async def _advance_after_extra(context: ContextTypes.DEFAULT_TYPE, index: int) -> None:
@@ -667,6 +868,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     commands = (
         "Команды:\n"
         "/start — оставить заявку\n"
+        "/tour — экскурсия по возможностям бота\n"
         "/cancel — отменить заполнение\n"
         "/faq — частые вопросы\n"
         "/status — статистика\n"
@@ -744,6 +946,7 @@ async def cmd_export(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                     answers.get("comment", ""),
                     user_info.get("id", ""),
                     user_info.get("username", ""),
+                    record.get("status", ""),
                 ])
         with open(EXPORT_PATH, "rb") as fh:
             await update.effective_message.reply_document(
@@ -944,25 +1147,176 @@ async def _handle_faq(update: Update, context: ContextTypes.DEFAULT_TYPE, data: 
     await _edit_or_send(query, context, "Раздел FAQ.")
 
 
+async def _apply_status(
+    context: ContextTypes.DEFAULT_TYPE,
+    record: Dict[str, Any],
+    new_status: str,
+    applications: List[Dict[str, Any]],
+    fallback_admin_message: Any = None,
+) -> bool:
+    current = str(record.get("status") or "new")
+    if new_status not in STATUS_TRANSITIONS.get(current, {}):
+        return False
+    record["status"] = new_status
+    record["accepted"] = new_status in ("accepted", "in_progress", "done")
+    history = record.setdefault("status_history", [])
+    history.append({"status": new_status, "at": now_str()})
+    try:
+        write_applications(applications)
+    except OSError:
+        logger.exception("Не удалось сохранить статус заявки")
+
+    card = _admin_card_text(record)
+    keyboard = _admin_keyboard(record)
+    admin_chat = record.get("admin_chat_id")
+    admin_mid = record.get("admin_message_id")
+    if admin_chat and admin_mid:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=int(admin_chat),
+                message_id=int(admin_mid),
+                text=card,
+                reply_markup=keyboard,
+            )
+        except Exception:
+            logger.exception("Не удалось обновить карточку заявки у администратора")
+    elif fallback_admin_message is not None:
+        try:
+            await fallback_admin_message.edit_text(card, reply_markup=keyboard)
+        except Exception:
+            logger.exception("Не удалось обновить карточку заявки (fallback)")
+
+    client_chat = record.get("client_chat_id")
+    client_mid = record.get("client_message_id")
+    if client_chat and client_mid:
+        client_text = _client_status_text(record)
+        try:
+            await context.bot.edit_message_text(
+                chat_id=int(client_chat),
+                message_id=int(client_mid),
+                text=client_text,
+            )
+        except Exception:
+            logger.exception("Не удалось обновить сообщение клиента о статусе")
+            try:
+                await context.bot.send_message(chat_id=int(client_chat), text=client_text)
+            except Exception:
+                logger.exception("Не удалось уведомить клиента о статусе")
+    _webhook_notify(record)
+    return True
+
+
+def _tour_slides() -> List[str]:
+    services = CONFIG.get("services", [])
+    service_lines: List[str] = []
+    for service in services:
+        parts = [str(service.get("label", ""))]
+        if service.get("price"):
+            parts.append(f"— {service['price']}")
+        if service.get("term"):
+            parts.append(f"({service['term']})")
+        service_lines.append("• " + " ".join(parts))
+        if service.get("description"):
+            service_lines.append(f"   {service['description']}")
+    questions = CONFIG.get("questions", {})
+    bar = "▰▰▰▰▱▱▱▱▱▱▱▱"
+    statuses = CONFIG.get("statuses", {})
+    status_line = " → ".join(
+        _status_label(code) for code in ("new", "accepted", "in_progress", "done") if code in statuses
+    )
+    return [
+        "<b>Экскурсия по боту</b>\n\nЗаявка идёт в одном сообщении: шаги меняются на месте, история чата остаётся чистой. Нажмите «Далее», чтобы посмотреть, как это выглядит.",
+        "<b>Витрина услуг</b>\n\n"
+        + "\n".join(html.escape(line) for line in service_lines)
+        + "\n\nПри выборе услуги показывается карточка с ценой, сроком и кнопкой «Выбрать».",
+        "<b>Анкета с прогрессом</b>\n\n"
+        f"<code>{bar}</code> 4/6\n\n"
+        + html.escape(str(questions.get("service", "Что нужно сделать?")))
+        + "\n\nШаги подстраиваются под услугу: у бота спрашивается платформа, у парсера — что собрать. Кнопка «Назад» есть на каждом шаге.",
+        "<b>Карточка администратору</b>\n\nВ заявке есть номер, контакты, услуга, детали, бюджет и комментарий.\nКнопки: «Принять», «Отклонить», «Связаться».\n\nКлиенту приходит сообщение с тем же номером заявки.",
+        "<b>Живые статусы</b>\n\n"
+        + html.escape(status_line)
+        + "\n\nАдмин меняет статус в своей карточке — сообщение клиента обновляется автоматически.",
+        "<b>Готово</b>\n\nЗаявки сохраняются в JSON и выгружаются в CSV командой /export. Нажмите /start, чтобы попробовать самим.",
+    ]
+
+
+def _tour_keyboard(index: int, total: int) -> InlineKeyboardMarkup:
+    nav: List[InlineKeyboardButton] = []
+    if index > 0:
+        nav.append(InlineKeyboardButton("◀️ Назад", callback_data=f"tour:go:{index - 1}"))
+    nav.append(InlineKeyboardButton(f"{index + 1}/{total}", callback_data="tour:noop"))
+    if index < total - 1:
+        nav.append(InlineKeyboardButton("Далее ▶️", callback_data=f"tour:go:{index + 1}"))
+    return InlineKeyboardMarkup([
+        nav,
+        [InlineKeyboardButton("Закрыть", callback_data="tour:close")],
+    ])
+
+
+async def cmd_tour(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    slides = _tour_slides()
+    await update.effective_message.reply_text(
+        slides[0],
+        reply_markup=_tour_keyboard(0, len(slides)),
+        parse_mode="HTML",
+    )
+
+
+async def _handle_tour(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
+    query = update.callback_query
+    if data == "tour:close":
+        await query.answer()
+        try:
+            await query.edit_message_text("Экскурсия закрыта. /start — оставить заявку.")
+        except Exception:
+            logger.debug("Не удалось закрыть экскурсию", exc_info=True)
+        return
+    if data == "tour:noop":
+        await query.answer()
+        return
+    parts = data.split(":")
+    if len(parts) == 3 and parts[1] == "go":
+        try:
+            index = int(parts[2])
+        except ValueError:
+            index = 0
+        slides = _tour_slides()
+        index = max(0, min(index, len(slides) - 1))
+        await query.answer()
+        try:
+            await query.edit_message_text(
+                slides[index],
+                reply_markup=_tour_keyboard(index, len(slides)),
+                parse_mode="HTML",
+            )
+        except Exception:
+            logger.debug("Не удалось обновить экскурсию", exc_info=True)
+        return
+    await query.answer()
+
+
 async def _handle_lead(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
     query = update.callback_query
     if not _is_admin(update):
         await query.answer("Нет доступа", show_alert=True)
         return
     parts = data.split(":")
-    if len(parts) != 3:
-        await query.answer("Некорректная кнопка", show_alert=True)
-        return
-    action, uid = parts[1], parts[2]
+    action = parts[1] if len(parts) > 1 else ""
     applications = load_applications()
-    record = next(
-        (r for r in reversed(applications)
-         if str(r.get("user_info", {}).get("id", "")) == uid),
-        None,
-    )
 
-    if action == "contact":
+    def find_record(key: str) -> Optional[Dict[str, Any]]:
+        for item in reversed(applications):
+            if str(item.get("id", "")) == str(key):
+                return item
+        for item in reversed(applications):
+            if str(item.get("user_info", {}).get("id", "")) == str(key):
+                return item
+        return None
+
+    if action == "contact" and len(parts) == 3:
         await query.answer()
+        record = find_record(parts[2])
         if not record:
             await context.bot.send_message(
                 chat_id=update.effective_chat.id,
@@ -973,34 +1327,42 @@ async def _handle_lead(update: Update, context: ContextTypes.DEFAULT_TYPE, data:
         user_info = record.get("user_info", {})
         username = str(user_info.get("username") or "").strip()
         lines = [
-            "Контакт клиента:",
+            f"Контакт клиента по заявке №{record.get('id', '-')}:",
             f"Имя: {answers.get('name', '-')}",
             f"Телефон: {answers.get('phone', '-')}",
             f"Telegram: @{username}" if username else "Telegram: username не указан",
         ]
+        for item in answers.get("detail_lines") or []:
+            lines.append(str(item))
+        if answers.get("comment"):
+            lines.append(f"Комментарий: {answers['comment']}")
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
             text="\n".join(lines),
         )
         return
 
-    if action == "accept":
-        await query.answer("Заявка принята")
-        if record is not None and not record.get("accepted"):
-            record["accepted"] = True
-            record["accepted_at"] = now_str()
-            try:
-                write_applications(applications)
-            except OSError:
-                logger.exception("Не удалось сохранить статус заявки")
-        msg = query.message
-        if msg:
-            text = msg.text or ""
-            if "Принята" not in text:
-                try:
-                    await msg.edit_text(text + "\n\n✅ Принята", reply_markup=None)
-                except Exception:
-                    logger.exception("Не удалось обновить карточку заявки")
+    if action in ("accept", "set"):
+        if action == "accept":
+            key = parts[2] if len(parts) > 2 else str(query.from_user.id if query.from_user else "")
+            target = "accepted"
+        else:
+            if len(parts) != 4:
+                await query.answer("Некорректная кнопка", show_alert=True)
+                return
+            key, target = parts[2], parts[3]
+        record = find_record(key)
+        if not record:
+            await query.answer("Заявка не найдена", show_alert=True)
+            return
+        changed = await _apply_status(
+            context, record, target, applications,
+            fallback_admin_message=query.message,
+        )
+        if not changed:
+            await query.answer("Переход статуса недоступен", show_alert=True)
+            return
+        await query.answer(f"Статус: {_status_label(target)}")
         return
 
     await query.answer("Неизвестное действие", show_alert=True)
@@ -1015,6 +1377,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
     if data.startswith("lead:"):
         await _handle_lead(update, context, data)
+        return
+    if data.startswith("tour:"):
+        await _handle_tour(update, context, data)
         return
 
     user_id = query.from_user.id if query.from_user else 0
@@ -1038,6 +1403,8 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
             return
         await query.answer()
+        if step == STEP_SERVICE:
+            context.user_data.pop("preview_service", None)
         if target == STEP_CONSENT:
             context.user_data["consent"] = False
             await _show_step(context, STEP_CONSENT)
@@ -1081,16 +1448,40 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             _clear_state(context, keep_flow=True)
         return
 
-    if data.startswith("svc:"):
+    if data == "svc:list":
         if step != STEP_SERVICE:
             await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
             return
         await query.answer()
-        key = data.split(":", 1)[1]
-        service = next((s for s in CONFIG["services"] if str(s.get("key")) == key), None)
-        if not service:
-            await _flow_edit(context, "Вариант недоступен. Нажмите /start, чтобы начать заново.")
+        context.user_data.pop("preview_service", None)
+        await _show_step(context)
+        return
+
+    if data.startswith("svc:"):
+        if step != STEP_SERVICE:
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
             return
+        key = data.split(":", 1)[1]
+        service = _find_service(key)
+        if not service:
+            await query.answer("Услуга не найдена", show_alert=True)
+            return
+        await query.answer()
+        context.user_data["preview_service"] = key
+        await _show_step(context)
+        return
+
+    if data.startswith("pick:"):
+        if step != STEP_SERVICE:
+            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            return
+        key = data.split(":", 1)[1]
+        service = _find_service(key)
+        if not service:
+            await query.answer("Услуга не найдена", show_alert=True)
+            return
+        await query.answer()
+        context.user_data.pop("preview_service", None)
         context.user_data["service_key"] = service["key"]
         context.user_data["service_label"] = service.get("label", key)
         steps = service.get("steps") or []
@@ -1185,6 +1576,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             "timestamp": now_str(),
             "user_info": user_info,
             "answers": answers,
+            "status": "new",
+            "status_history": [{"status": "new", "at": now_str()}],
+            "client_chat_id": context.user_data.get("flow_chat_id"),
+            "client_message_id": context.user_data.get("flow_msg_id"),
         }
         saved = True
         try:
@@ -1193,25 +1588,41 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             saved = False
             logger.exception("Не удалось сохранить заявку")
 
-        card = build_card(CONFIG, answers, user_info, number=number)
         admin_raw = os.getenv("ADMIN_CHAT_ID", "").strip()
         admin_sent = False
         try:
             admin_id = int(admin_raw)
-            await context.bot.send_message(
+            sent = await context.bot.send_message(
                 chat_id=admin_id,
-                text=card,
-                reply_markup=_admin_keyboard(user_info),
+                text=_admin_card_text(record),
+                reply_markup=_admin_keyboard(record),
             )
             admin_sent = True
+            sent_chat, sent_mid = _extract_ids(sent)
+            if sent_chat and sent_mid:
+                record["admin_chat_id"] = sent_chat
+                record["admin_message_id"] = sent_mid
+                if saved:
+                    update_application(
+                        number,
+                        admin_chat_id=sent_chat,
+                        admin_message_id=sent_mid,
+                    )
         except Exception:
             logger.exception("Не удалось отправить заявку администратору")
 
         if saved or admin_sent:
-            final_text = f"✅ Заявка №{number} принята.\n\n{CONFIG['messages']['received']}"
+            final_text = _client_status_text(record)
+            _webhook_notify(record)
         else:
             final_text = "Не удалось отправить заявку. Попробуйте позже или напишите /start."
         await _flow_edit(context, final_text)
+        await _react(
+            context,
+            record.get("client_chat_id"),
+            record.get("client_message_id"),
+            "🎉",
+        )
         _clear_state(context, keep_flow=True)
         return
 
@@ -1364,6 +1775,7 @@ def main() -> None:
 
     application = ApplicationBuilder().token(token).build()
     application.add_handler(CommandHandler("start", cmd_start))
+    application.add_handler(CommandHandler("tour", cmd_tour))
     application.add_handler(CommandHandler("cancel", cmd_cancel))
     application.add_handler(CommandHandler("help", cmd_help))
     application.add_handler(CommandHandler("status", cmd_status))

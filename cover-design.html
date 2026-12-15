@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1320px; height: 880px; overflow: hidden; }
+  body { font-family: "Segoe UI", Arial, sans-serif; background: #F3F6FA; color: #13233A; }
+  .frame { position: relative; width: 1320px; height: 880px; padding: 58px 64px; }
+  .kicker { font-size: 21px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; color: #26739B; }
+  h1 { margin: 18px 0 16px; font-size: 80px; line-height: 1.02; font-weight: 800; letter-spacing: -1.5px; white-space: nowrap; }
+  .sub { width: 660px; font-size: 26px; line-height: 1.32; color: #45586E; margin-bottom: 30px; }
+  .list { width: 670px; display: flex; flex-direction: column; gap: 14px; }
+  .item { display: flex; align-items: flex-start; gap: 14px; font-size: 24px; line-height: 1.25; font-weight: 600; color: #1C3550; }
+  .dot { flex: 0 0 auto; width: 12px; height: 12px; margin-top: 9px; border-radius: 50%; background: #2AABEE; }
+  .pills { position: absolute; left: 64px; bottom: 50px; display: flex; gap: 10px; }
+  .pill { padding: 10px 17px; border-radius: 999px; background: #E5ECF4; color: #35506C; font-size: 19px; font-weight: 600; }
+  .chat { position: absolute; right: 62px; top: 50px; width: 432px; height: 780px; background: #FFFFFF; border: 1px solid #D6E0EC; border-radius: 26px; box-shadow: 0 14px 36px rgba(20, 42, 72, 0.11); padding: 18px 16px; display: flex; flex-direction: column; }
+  .chat-head { display: flex; align-items: center; gap: 10px; padding: 2px 4px 14px; border-bottom: 1px solid #E6EDF4; }
+  .ava { width: 38px; height: 38px; border-radius: 50%; background: #2AABEE; color: #fff; font-size: 19px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+  .chat-name { font-size: 20px; font-weight: 700; line-height: 1.1; }
+  .chat-status { font-size: 15px; color: #2F9E6B; margin-top: 2px; }
+  .messages { display: flex; flex-direction: column; gap: 9px; padding-top: 13px; }
+  .bubble { max-width: 94%; padding: 10px 12px; border-radius: 15px; font-size: 17px; line-height: 1.26; }
+  .bot { align-self: flex-start; background: #EFF4FA; border: 1px solid #E0E9F2; border-radius: 15px 15px 15px 4px; }
+  .user { align-self: flex-end; background: #DDF2FF; border: 1px solid #C7E6FA; border-radius: 15px 15px 4px 15px; font-weight: 600; }
+  .keys { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .key { padding: 8px 10px; border: 1px solid #B9D7EC; border-radius: 9px; background: #fff; color: #1D6491; font-size: 15.5px; font-weight: 600; }
+  .key.active { background: #2AABEE; border-color: #2AABEE; color: #fff; }
+  .card { background: #fff; border: 1px solid #D6E0EC; border-radius: 13px; padding: 12px 13px; font-size: 17px; line-height: 1.35; }
+  .card-title { font-weight: 700; margin-bottom: 5px; }
+  .muted { color: #5A6E85; }
+  .admin-keys { display: flex; gap: 6px; margin-top: 8px; }
+  .admin-keys .key { flex: 1; text-align: center; }
+  .accept { background: #E8F7EE; border-color: #A8DDBB; color: #1D7A48; }
+  .ok { align-self: flex-start; background: #E8F7EE; border: 1px solid #BCE3CB; color: #1E6C43; border-radius: 15px 15px 15px 4px; font-size: 17px; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="kicker">Python · боты для бизнеса</div>
+  <h1>Бот для заявок</h1>
+  <div class="sub">Telegram, VK, MAX, Discord или сайт: анкета из 5 шагов, согласие 152-ФЗ, карточка менеджеру и выгрузка в CSV.</div>
+  <div class="list">
+    <div class="item"><span class="dot"></span><span>Проверка телефона и формат +7</span></div>
+    <div class="item"><span class="dot"></span><span>Карточка с кнопками «Связаться» и «Принять»</span></div>
+    <div class="item"><span class="dot"></span><span>Исходники, README и демо-режим без токена</span></div>
+  </div>
+  <div class="pills">
+    <div class="pill">Telegram · VK · MAX</div>
+    <div class="pill">Discord · сайт</div>
+    <div class="pill">Python 3.11+</div>
+    <div class="pill">экспорт CSV</div>
+  </div>
+
+  <div class="chat">
+    <div class="chat-head">
+      <div class="ava">Z</div>
+      <div>
+        <div class="chat-name">Zgrkcubot</div>
+        <div class="chat-status">бот · онлайн</div>
+      </div>
+    </div>
+    <div class="messages">
+      <div class="bubble bot">Шаг 1/5. Как вас зовут?</div>
+      <div class="bubble user">Иван</div>
+      <div class="bubble bot">Шаг 2/5. Ваш телефон для связи:</div>
+      <div class="bubble user">+7 999 123-45-67</div>
+      <div class="bubble bot">
+        Шаг 3/5. Что нужно сделать?
+        <div class="keys">
+          <span class="key active">Telegram-бот</span>
+          <span class="key">Парсер / сбор данных</span>
+          <span class="key">Автоматизация Excel</span>
+          <span class="key">Другое</span>
+        </div>
+      </div>
+      <div class="bubble user">Telegram-бот</div>
+      <div class="bubble bot" style="max-width:100%; width:100%;">
+        <div class="card">
+          <div class="card-title">📋 Новая заявка</div>
+          <div>Имя: Иван</div>
+          <div>Телефон: +7 999 123-45-67</div>
+          <div>Услуга: Telegram-бот</div>
+          <div>Бюджет: 3–10 000 ₽</div>
+          <div class="admin-keys">
+            <span class="key">Связаться</span>
+            <span class="key accept">Принять</span>
+          </div>
+        </div>
+      </div>
+      <div class="bubble ok">Спасибо! Ваша заявка принята.</div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
