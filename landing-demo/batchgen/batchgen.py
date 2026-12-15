@@ -1,14 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Пакетная генерация изображений через локальный Stable Diffusion Forge (A1111 API).
-
-Использует ТОЛЬКО стандартную библиотеку Python 3.11+:
-urllib.request, csv, json, argparse, pathlib, base64, time, logging, os.
-Нет внешних зависимостей (без requests/httpx).
-
-API: http://127.0.0.1:7860/sdapi/v1/txt2img (и /sdapi/v1/img2img при наличии init_image).
-"""
-
 import argparse
 import base64
 import csv
@@ -25,7 +14,6 @@ from urllib.parse import urlparse
 
 LOGGER = logging.getLogger("batchgen")
 
-# --- безопасные имена файлов -------------------------------------------------
 _FORBIDDEN = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_NAMES = {
     "CON", "PRN", "AUX", "NUL",
@@ -34,40 +22,24 @@ _RESERVED_NAMES = {
 }
 _MAX_NAME_LEN = 120
 
-
 def sanitize_name(raw: str, default: str = "image") -> str:
-    """Вернуть безопасное базовое имя файла без path traversal и запрещённых символов.
-
-    Блокируются: '..', абсолютные пути, ведущие точки и слэши, запрещённые символы,
-    зарезервированные имена Windows. Результат — только базовое имя файла.
-    Санитизация выполняется в одном месте (нет двойной обработки).
-    """
     if not raw or not raw.strip():
         name = default
     else:
         name = raw.strip()
-    # абсолютный путь — недопустим
     if os.path.isabs(name):
         raise ValueError(f"имя файла не должно быть абсолютным: {raw!r}")
-    # '..' в любом месте — недопустим
     parts = name.replace("\\", "/").split("/")
     if ".." in parts:
         raise ValueError(f"имя файла не должно содержать '..': {raw!r}")
-    # убрать ведущие точки и слэши (защита от traversal)
     name = name.lstrip("./\\")
-    # взять только базовое имя (отсечь возможные вложенные директории)
     name = Path(name).name
-    # заменить запрещённые символы на _
     name = _FORBIDDEN.sub("_", name)
-    # сжать пробелы
     name = re.sub(r"\s+", " ", name).strip()
-    # Windows: запрещённые конечные точки и пробелы
     name = name.rstrip(" .")
-    # обрезать до безопасной длины (оставив место для суффикса/расширения)
     if len(name) > _MAX_NAME_LEN:
         name = name[:_MAX_NAME_LEN]
         name = name.rstrip(" .")
-    # защита от зарезервированных имён Windows (ПОСЛЕ обрезки до 120 символов)
     base = name.split(".")[0].upper()
     if base in _RESERVED_NAMES:
         name = "file_" + name
@@ -75,13 +47,7 @@ def sanitize_name(raw: str, default: str = "image") -> str:
         name = default
     return name
 
-
 def unique_path(output_dir: Path, safe_name: str) -> Path:
-    """Вернуть уникальный путь внутри output_dir (при повторении добавить суффикс _1, _2...).
-
-    safe_name — уже санитизированное имя с расширением. Если файл существует,
-    подбирается несуществующий вариант (не перезаписывает существующие).
-    """
     candidate = output_dir / safe_name
     if not candidate.exists():
         return candidate
@@ -94,29 +60,21 @@ def unique_path(output_dir: Path, safe_name: str) -> Path:
             return candidate
         counter += 1
 
-
 def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Атомарная запись байт: во временный файл, затем os.replace."""
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
 
-
 def atomic_write_text(path: Path, text: str) -> None:
-    """Атомарная запись текста UTF-8: во временный файл, затем os.replace."""
     atomic_write_bytes(path, text.encode("utf-8"))
 
-
 def is_within_directory(directory: Path, target: Path) -> bool:
-    """Проверить, что target лежит внутри directory (защита от traversal)."""
     try:
         target.resolve().relative_to(directory.resolve())
         return True
     except ValueError:
         return False
 
-
-# --- конфиг ------------------------------------------------------------------
 def load_config(path: str | None) -> dict:
     if not path:
         return {}
@@ -133,8 +91,6 @@ def load_config(path: str | None) -> dict:
         print(f"Не удалось прочитать файл конфига: {path} — {exc}", file=sys.stderr)
         raise SystemExit(1)
 
-
-# --- CSV ---------------------------------------------------------------------
 def read_rows(csv_path: str) -> list[dict]:
     rows: list[dict] = []
     try:
@@ -147,21 +103,12 @@ def read_rows(csv_path: str) -> list[dict]:
         raise SystemExit(1)
     return rows
 
-
-# --- валидация api_url -------------------------------------------------------
 _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
-
 def validate_api_url(api_url: str, allow_external: bool) -> str:
-    """Вернуть api_url, если он разрешён; иначе поднять ValueError с пояснением.
-
-    Разрешены только http://127.0.0.1:*, http://localhost:*, http://[::1]:*
-    (и https-аналоги для localhost). Любой другой адрес — отклоняется.
-    Флаг --allow-external-api разрешает внешний адрес с предупреждением.
-    """
     try:
         parsed = urlparse(api_url)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise ValueError(f"некорректный api_url {api_url!r}: {exc}") from exc
 
     scheme = parsed.scheme.lower()
@@ -173,7 +120,6 @@ def validate_api_url(api_url: str, allow_external: bool) -> str:
     host = parsed.hostname or ""
     is_local = host in _ALLOWED_HOSTS
 
-    # https разрешён только для локальных хостов
     if scheme == "https" and not is_local:
         raise ValueError(
             f"https разрешён только для локальных хостов ({', '.join(sorted(_ALLOWED_HOSTS))}), "
@@ -196,18 +142,9 @@ def validate_api_url(api_url: str, allow_external: bool) -> str:
 
     return api_url
 
-
-# --- валидация output_dir ----------------------------------------------------
 _SCRIPT_DIR = Path(__file__).resolve().parent
 
-
 def validate_output_dir(output_dir: Path, allow_outside: bool) -> Path:
-    """Проверить, что output_dir внутри каталога скрипта.
-
-    По умолчанию output_dir — подпапка output рядом со скриптом.
-    Если указывается путь за пределами каталога скрипта — требуется флаг
-    --allow-outside-output с предупреждением.
-    """
     output_dir = output_dir.expanduser().resolve()
     if is_within_directory(_SCRIPT_DIR, output_dir):
         return output_dir
@@ -224,21 +161,20 @@ def validate_output_dir(output_dir: Path, allow_outside: bool) -> Path:
         f"Используйте --allow-outside-output, если это необходимо намеренно."
     )
 
-
-# --- валидация init_image ----------------------------------------------------
 def validate_init_image(init_image: str, input_dir: Path, allow_outside: bool) -> str | None:
-    """Вернуть путь к init_image, если он валиден; иначе None.
-
-    Требования: файл существует, является файлом, лежит внутри input_dir.
-    Если нарушение — возвращается None (задача пропускается, причина фиксируется в вызывающем коде).
-    НИКОГДА не отправлять наружу путь, который не прошёл проверку.
-    """
     if not init_image or not str(init_image).strip():
         return None
     path = Path(init_image).expanduser()
     try:
-        resolved = path.resolve()
-    except Exception as exc:  # noqa: BLE001
+        if path.is_absolute():
+            resolved = path.resolve()
+        else:
+            resolved = path.resolve()
+            if not resolved.exists():
+                alt = (input_dir / path).resolve()
+                if alt.exists():
+                    resolved = alt
+    except Exception as exc:
         LOGGER.warning("init_image %s не удалось разрешить: %s", init_image, exc)
         return None
     if not resolved.exists():
@@ -249,7 +185,7 @@ def validate_init_image(init_image: str, input_dir: Path, allow_outside: bool) -
         return None
     try:
         input_dir_resolved = input_dir.expanduser().resolve()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         LOGGER.warning("не удалось разрешить input_dir %s: %s", input_dir, exc)
         return None
     if not is_within_directory(input_dir_resolved, resolved):
@@ -269,13 +205,7 @@ def validate_init_image(init_image: str, input_dir: Path, allow_outside: bool) -
         return None
     return str(resolved)
 
-
-# --- чтение ключа API --------------------------------------------------------
 def resolve_api_key(args: argparse.Namespace, config: dict) -> str | None:
-    """Прочитать ключ API из приоритетных источников. Значение не логируется.
-
-    Приоритет: --api-key-file > BATCHGEN_API_KEY > config.api_key.
-    """
     if args.api_key_file:
         try:
             with open(args.api_key_file, "r", encoding="utf-8") as fh:
@@ -288,11 +218,8 @@ def resolve_api_key(args: argparse.Namespace, config: dict) -> str | None:
         return env_key
     return config.get("api_key")
 
-
-# --- HTTP клиент -------------------------------------------------------------
 def api_post(api_url: str, endpoint: str, payload: dict, api_key: str | None,
              timeout: int = 300) -> dict:
-    """POST JSON на API, вернуть распарсенный JSON-ответ."""
     url = api_url.rstrip("/") + endpoint
     data = json.dumps(payload).encode("utf-8")
     req = urllib_request.Request(
@@ -323,19 +250,11 @@ def api_post(api_url: str, endpoint: str, payload: dict, api_key: str | None,
         if isinstance(exc.reason, ConnectionRefusedError):
             msg += f" (проверьте, запущен ли Forge на {api_url} с флагом --api)"
         raise RuntimeError(msg) from exc
-    except Exception as exc:  # noqa: BLE001 - сетевые ошибки любого вида
+    except Exception as exc:
         raise RuntimeError(f"Ошибка запроса к {endpoint}: {exc}") from exc
 
-
-# --- сборка payload ----------------------------------------------------------
-def build_payload(row: dict, config: dict, api_key: str | None,
+def build_payload(row: dict, config: dict,
                   input_dir: Path, allow_outside_input: bool) -> tuple[dict, str | None]:
-    """Собрать payload для txt2img из строки CSV + конфига (CSV приоритетнее).
-
-    Возвращает (payload, init_image_resolved_or_None). init_image валидируется
-    через validate_init_image; если не прошёл — возвращается None и задача
-    пропускается вызывающим кодом.
-    """
 
     def get(key: str, default=None):
         if key in row and row[key] not in (None, ""):
@@ -365,7 +284,6 @@ def build_payload(row: dict, config: dict, api_key: str | None,
     batch_size = num("batch_size", config.get("batch_size", 1))
     n_iter = num("n_iter", config.get("n_iter", 1))
 
-    # --- валидация числовых полей (> 0) ---
     numeric_fields = {
         "width": width,
         "height": height,
@@ -403,19 +321,17 @@ def build_payload(row: dict, config: dict, api_key: str | None,
         "n_iter": n_iter,
     }
 
-    # override_settings (модель и пр.) из конфига
     override_settings = config.get("override_settings")
     if override_settings:
         payload["override_settings"] = override_settings
 
-    # img2img: если в CSV есть колонка init_image с путём к файлу
     init_image_raw = row.get("init_image")
     init_image_resolved = validate_init_image(
         init_image_raw, input_dir, allow_outside_input
     )
     if init_image_resolved:
-        payload["init_images"] = [init_image_resolved]
-        # опциональная сила деноизинга
+        with open(init_image_resolved, "rb") as fh:
+            payload["init_images"] = [base64.b64encode(fh.read()).decode("ascii")]
         denoising = row.get("denoising_strength") or config.get("denoising_strength")
         if denoising not in (None, ""):
             try:
@@ -425,14 +341,10 @@ def build_payload(row: dict, config: dict, api_key: str | None,
 
     return payload, init_image_resolved
 
-
 def flush_manifest(manifest_path: Path, manifest: list[dict]) -> None:
-    """Перезаписать manifest.json атомарно (периодический flush прогресса)."""
     text = json.dumps(manifest, ensure_ascii=False, indent=2)
     atomic_write_text(manifest_path, text)
 
-
-# --- основной прогон ---------------------------------------------------------
 def run(args: argparse.Namespace) -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -445,7 +357,6 @@ def run(args: argparse.Namespace) -> int:
     if args.limit is not None:
         rows = rows[: args.limit]
 
-    # api_url: валидация до любого сетевого действия
     api_url = args.api_url or config.get("api_url", "http://127.0.0.1:7860")
     try:
         api_url = validate_api_url(api_url, args.allow_external_api)
@@ -453,7 +364,6 @@ def run(args: argparse.Namespace) -> int:
         LOGGER.error("Ошибка api_url: %s", exc)
         return 2
 
-    # output_dir: по умолчанию внутри каталога скрипта (подпапка output)
     config_output_dir = config.get("output_dir")
     if args.output_dir is not None:
         output_dir_raw = args.output_dir
@@ -468,11 +378,11 @@ def run(args: argparse.Namespace) -> int:
         return 2
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # input_dir: по умолчанию ./input рядом со скриптом
-    config_input_dir = config.get("input_dir", "./input")
-    input_dir = Path(config_input_dir).expanduser().resolve()
+    if args.input_dir is not None:
+        input_dir = Path(args.input_dir).expanduser().resolve()
+    else:
+        input_dir = Path(config.get("input_dir", "./input")).expanduser().resolve()
 
-    # ключ API: из env / файла / конфига, значение не печатается
     api_key = resolve_api_key(args, config)
 
     total = len(rows)
@@ -494,7 +404,6 @@ def run(args: argparse.Namespace) -> int:
             safe += ".png"
         candidate = output_dir / safe
 
-        # --- --resume: проверять ОРИГИНАЛЬНОЕ имя primero ---
         if args.resume and candidate.exists():
             LOGGER.info("[%d/%d] пропуск (уже существует): %s", idx, total, candidate.name)
             manifest.append({
@@ -512,10 +421,8 @@ def run(args: argparse.Namespace) -> int:
                 flush_manifest(manifest_path, manifest)
             continue
 
-        # если не resume и файл существует — уникализируем (не перезаписываем)
         target = unique_path(output_dir, safe)
 
-        # --- валидация обязательной колонки prompt ---
         prompt_val = str(row.get("prompt", "") or "").strip()
         if not prompt_val:
             LOGGER.error("[%d/%d] пустой prompt — задача пропущена", idx, total)
@@ -537,7 +444,6 @@ def run(args: argparse.Namespace) -> int:
         LOGGER.info("[%d/%d] генерация: %s -> %s", idx, total, out_name[:60], target.name)
 
         if args.dry_run:
-            # валидация init_image и output_dir по тем же правилам
             init_image_raw = row.get("init_image")
             init_image_ok = False
             init_image_reason = ""
@@ -550,10 +456,9 @@ def run(args: argparse.Namespace) -> int:
             else:
                 init_image_ok = True
 
-            # собрать параметры для плана (через build_payload для единообразия)
             try:
                 payload_dry, _ = build_payload(
-                    row, config, api_key, input_dir, args.allow_outside_input
+                    row, config, input_dir, args.allow_outside_input
                 )
                 params = {
                     "width": payload_dry.get("width"),
@@ -565,7 +470,7 @@ def run(args: argparse.Namespace) -> int:
                     "n_iter": payload_dry.get("n_iter"),
                 }
                 seed_dry = int(payload_dry.get("seed", config.get("seed", -1)) or -1)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 params = {}
                 seed_dry = int(row.get("seed", config.get("seed", -1)) or -1)
                 init_image_ok = False
@@ -587,9 +492,8 @@ def run(args: argparse.Namespace) -> int:
 
         try:
             payload, init_image_resolved = build_payload(
-                row, config, api_key, input_dir, args.allow_outside_input
+                row, config, input_dir, args.allow_outside_input
             )
-            # если init_image указан, но не прошёл валидацию — задача пропускается
             init_image_raw = row.get("init_image")
             if init_image_raw and str(init_image_raw).strip() and init_image_resolved is None:
                 raise RuntimeError("init_image не прошёл валидацию (путь не существует, не файл или вне input_dir)")
@@ -601,7 +505,6 @@ def run(args: argparse.Namespace) -> int:
             if not images:
                 raise RuntimeError("API вернул ответ без изображений")
 
-            # берём первое изображение из base64
             img_b64 = images[0]
             if "," in img_b64:
                 img_b64 = img_b64.split(",", 1)[1]
@@ -610,7 +513,6 @@ def run(args: argparse.Namespace) -> int:
             if not is_within_directory(output_dir, target):
                 raise RuntimeError(f"Имя файла ведёт вне output_dir: {target}")
 
-            # атомарная запись изображения
             atomic_write_bytes(target, img_bytes)
 
             manifest.append({
@@ -630,12 +532,11 @@ def run(args: argparse.Namespace) -> int:
             })
             done += 1
 
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             LOGGER.error("[%d/%d] ошибка для %s: %s", idx, total, out_name, exc)
-            # сохранить параметры/payload для воспроизведения сбоя
             try:
                 payload_err, _ = build_payload(
-                    row, config, api_key, input_dir, args.allow_outside_input
+                    row, config, input_dir, args.allow_outside_input
                 )
                 params_err = {
                     "width": payload_err.get("width"),
@@ -646,7 +547,7 @@ def run(args: argparse.Namespace) -> int:
                     "batch_size": payload_err.get("batch_size"),
                     "n_iter": payload_err.get("n_iter"),
                 }
-            except Exception:  # noqa: BLE001
+            except Exception:
                 params_err = {}
             manifest.append({
                 "row": idx,
@@ -660,15 +561,12 @@ def run(args: argparse.Namespace) -> int:
             failed += 1
             done += 1
 
-        # задержка между запросами (кроме последней строки)
         if args.delay > 0 and idx < total:
             time.sleep(args.delay)
 
-        # периодический flush манифеста
         if done % FLUSH_EVERY == 0:
             flush_manifest(manifest_path, manifest)
 
-    # финальная атомарная запись манифеста
     flush_manifest(manifest_path, manifest)
 
     LOGGER.info(
@@ -678,8 +576,6 @@ def run(args: argparse.Namespace) -> int:
     LOGGER.info("Манифест: %s", manifest_path)
     return 0 if failed == 0 else 1
 
-
-# --- CLI ---------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Пакетная генерация изображений через Forge (A1111) API.",
@@ -700,12 +596,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-outside-output", action="store_true", help="Разрешить output_dir вне каталога скрипта.")
     return parser
 
-
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     return run(args)
-
 
 if __name__ == "__main__":
     sys.exit(main())

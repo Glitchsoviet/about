@@ -1,4 +1,1 @@
-# Внешних зависимостей нет.
-# batchgen.py использует только стандартную библиотеку Python 3.11+:
-# urllib.request, csv, json, argparse, pathlib, base64, time, logging.
-# Минимальная версия Python: 3.11
+# Внешних зависимостей нет: только стандартная библиотека Python 3.11+.
