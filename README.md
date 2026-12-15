@@ -8,7 +8,7 @@
 | [`landing-demo/bot/`](landing-demo/bot/) | Telegram-бот для приёма заявок: согласие 152-ФЗ, анкета из 5 шагов, карточка администратору с кнопками «Связаться» и «Принять», экспорт CSV |
 | [`landing-demo/batchgen/`](landing-demo/batchgen/) | Пакетная генерация изображений через локальный Stable Diffusion Forge API (CSV → PNG + manifest.json) |
 
-Демо-лендинг: https://glitchsoviet.github.io/portfolio/landing-demo/
+Демо-лендинг: https://glitchsoviet.github.io/about/landing-demo/
 
 ## Быстрый старт бота
 
