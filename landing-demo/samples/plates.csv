@@ -1,0 +1,3 @@
+prompt,negative_prompt,width,height,steps,seed,out_name
+"photorealistic rectangular blue enamel street name sign mounted on a grey metal pole, clean white background, soft daylight, clear high contrast, professional product photo","",512,512,12,1201,plate_leningrad
+"photorealistic green metal street sign plate with white border mounted on grey pole, clean daylight, sharp professional photography","",512,512,12,1202,plate_green

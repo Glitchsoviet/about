@@ -1,0 +1,9 @@
+prompt,negative_prompt,width,height,steps,seed,out_name
+"Карточка товара: керамическая кружка с логотипом, белый фон, студийное освещение, реалистично, 8k, детально","размыто, низкое качество, искажённые руки, лишние пальцы, текст, watermark",768,768,25,42,mug_white_bg.png
+"Product photo: ceramic mug with logo, white background, studio lighting, realistic, 8k, detailed","blurry, low quality, distorted hands, extra fingers, text, watermark",768,768,25,43,mug_white_bg_en.png
+"Карточка товара: деревянные часы на столе, мягкий свет, текстура дерева, реалистично","размыто, артефакты, низкое разрешение, текст, подпись",512,512,30,7,watches_desk.png
+"Product photo: wooden watches on a table, soft light, wood texture, realistic","blurry, artifacts, low resolution, text, caption",512,512,30,8,watches_desk_en.png
+"Карточка товара: стальная бутылка для воды, изоляция на белом, чисто, коммерческая фотосъёмка","размыто, грязь, царапины, текст, логотип чужой",1024,1024,20,99,bottle_white.png
+"Product photo: stainless steel water bottle, isolated on white, clean, commercial photography","blurry, dirt, scratches, text, foreign logo",1024,1024,20,100,bottle_white_en.png
+"Карточка товара: кожаный кошелёк, тёмное дерево, тёплый свет, макросъёмка","размыто, низкое качество, текст, watermark, люди",768,768,25,2024,wallet_wood.png
+"Product photo: leather wallet, dark wood, warm light, macro shot","blurry, low quality, text, watermark, people",768,768,25,2025,wallet_wood_en.png

@@ -1,0 +1,12 @@
+{
+  "api_url": "http://127.0.0.1:7860",
+  "width": 512,
+  "height": 512,
+  "steps": 12,
+  "cfg_scale": 6.0,
+  "sampler_name": "DPM++ 2M Karras",
+  "batch_size": 1,
+  "n_iter": 1,
+  "output_dir": "C:/Users/Acer/portfolio/landing-demo/batchgen/output",
+  "api_key": null
+}
