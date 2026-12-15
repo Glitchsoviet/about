@@ -43,7 +43,7 @@ LOG_FILE = BASE_DIR / "bot_log.txt"
 EXPORT_PATH = DATA_DIR / "applications.csv"
 EXPORT_BACKUP_PATH = DATA_DIR / "applications.csv.bak"
 
-BOT_VERSION = "5.1.0"
+BOT_VERSION = "5.1.1"
 RATE_LIMIT_MAX = 20
 RATE_LIMIT_WINDOW = 60.0
 TOTAL_STEPS = 5
@@ -294,6 +294,7 @@ def _admin_card_text(record: Dict[str, Any]) -> str:
         user_info,
         number=number,
         status=_status_label(str(record.get("status") or "new")),
+        created_at=str(record.get("timestamp") or "") or None,
     )
 
 
@@ -404,6 +405,7 @@ def build_card(
     user_info: Dict[str, Any],
     number: Optional[str] = None,
     status: Optional[str] = None,
+    created_at: Optional[str] = None,
 ) -> str:
     title = str(config.get("card_title", "Новая заявка"))
     if number:
@@ -424,7 +426,7 @@ def build_card(
     ])
     if status:
         lines.append(f"Статус: {status}")
-    lines.append(f"Время: {now_str()}")
+    lines.append(f"Время: {created_at or now_str()}")
     return "\n".join(lines)
 
 
@@ -762,6 +764,19 @@ async def _send_sticker(context: ContextTypes.DEFAULT_TYPE, chat_id: Any, key: s
             chat_data["sticker_msg_id"] = sent_mid
     except Exception:
         logger.debug("Не удалось отправить стикер %s", key, exc_info=True)
+
+
+async def _answer(
+    query: Any,
+    text: Optional[str] = None,
+    show_alert: bool = False,
+) -> None:
+    if query is None:
+        return
+    try:
+        await query.answer(text, show_alert=show_alert)
+    except Exception:
+        logger.debug("Не удалось ответить на callback", exc_info=True)
 
 
 async def _react(
@@ -1144,7 +1159,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def _handle_faq(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
     query = update.callback_query
-    await query.answer()
+    await _answer(query)
     items = CONFIG.get("faq", [])
     if data == "faq:list":
         if not items:
@@ -1304,14 +1319,14 @@ async def cmd_tour(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def _handle_tour(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
     query = update.callback_query
     if data == "tour:close":
-        await query.answer()
+        await _answer(query)
         try:
             await query.edit_message_text("Экскурсия закрыта. /start — оставить заявку.")
         except Exception:
             logger.debug("Не удалось закрыть экскурсию", exc_info=True)
         return
     if data == "tour:noop":
-        await query.answer()
+        await _answer(query)
         return
     parts = data.split(":")
     if len(parts) == 3 and parts[1] == "go":
@@ -1321,7 +1336,7 @@ async def _handle_tour(update: Update, context: ContextTypes.DEFAULT_TYPE, data:
             index = 0
         slides = _tour_slides()
         index = max(0, min(index, len(slides) - 1))
-        await query.answer()
+        await _answer(query)
         try:
             await query.edit_message_text(
                 slides[index],
@@ -1331,13 +1346,13 @@ async def _handle_tour(update: Update, context: ContextTypes.DEFAULT_TYPE, data:
         except Exception:
             logger.debug("Не удалось обновить экскурсию", exc_info=True)
         return
-    await query.answer()
+    await _answer(query)
 
 
 async def _handle_lead(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
     query = update.callback_query
     if not _is_admin(update):
-        await query.answer("Нет доступа", show_alert=True)
+        await _answer(query, "Нет доступа", show_alert=True)
         return
     parts = data.split(":")
     action = parts[1] if len(parts) > 1 else ""
@@ -1353,7 +1368,7 @@ async def _handle_lead(update: Update, context: ContextTypes.DEFAULT_TYPE, data:
         return None
 
     if action == "contact" and len(parts) == 3:
-        await query.answer()
+        await _answer(query)
         record = find_record(parts[2])
         if not record:
             await context.bot.send_message(
@@ -1386,24 +1401,24 @@ async def _handle_lead(update: Update, context: ContextTypes.DEFAULT_TYPE, data:
             target = "accepted"
         else:
             if len(parts) != 4:
-                await query.answer("Некорректная кнопка", show_alert=True)
+                await _answer(query, "Некорректная кнопка", show_alert=True)
                 return
             key, target = parts[2], parts[3]
         record = find_record(key)
         if not record:
-            await query.answer("Заявка не найдена", show_alert=True)
+            await _answer(query, "Заявка не найдена", show_alert=True)
             return
         changed = await _apply_status(
             context, record, target, applications,
             fallback_admin_message=query.message,
         )
         if not changed:
-            await query.answer("Переход статуса недоступен", show_alert=True)
+            await _answer(query, "Переход статуса недоступен", show_alert=True)
             return
-        await query.answer(f"Статус: {_status_label(target)}")
+        await _answer(query, f"Статус: {_status_label(target)}")
         return
 
-    await query.answer("Неизвестное действие", show_alert=True)
+    await _answer(query, "Неизвестное действие", show_alert=True)
 
 
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1422,25 +1437,25 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     user_id = query.from_user.id if query.from_user else 0
     if _rate_limited(user_id):
-        await query.answer("Слишком много действий. Подождите минуту.", show_alert=True)
+        await _answer(query, "Слишком много действий. Подождите минуту.", show_alert=True)
         return
 
     if data == "app:start":
-        await query.answer()
+        await _answer(query)
         await _begin_flow(update, context, query)
         return
 
     step = context.user_data.get("step")
     if step is None:
-        await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+        await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
         return
 
     if data == "back:prev":
         target = _prev_target(context)
         if not target:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         if step == STEP_SERVICE:
             context.user_data.pop("preview_service", None)
         if target == STEP_CONSENT:
@@ -1459,22 +1474,22 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if data == "name:auto":
         if step != STEP_NAME:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
         name = str((context.user_data.get("user_info") or {}).get("name", "")).strip()
         if not name or name == "Пользователь":
-            await query.answer("Не удалось взять имя из профиля. Введите вручную.", show_alert=True)
+            await _answer(query, "Не удалось взять имя из профиля. Введите вручную.", show_alert=True)
             return
-        await query.answer("Имя подставлено из Telegram")
+        await _answer(query, "Имя подставлено из Telegram")
         context.user_data["name"] = name[:100]
         await _show_step(context, STEP_PHONE)
         return
 
     if data.startswith("consent:"):
         if step != STEP_CONSENT:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         if data == "consent:yes":
             context.user_data["consent"] = True
             await _show_step(context, STEP_NAME)
@@ -1488,37 +1503,37 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if data == "svc:list":
         if step != STEP_SERVICE:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         context.user_data.pop("preview_service", None)
         await _show_step(context)
         return
 
     if data.startswith("svc:"):
         if step != STEP_SERVICE:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
         key = data.split(":", 1)[1]
         service = _find_service(key)
         if not service:
-            await query.answer("Услуга не найдена", show_alert=True)
+            await _answer(query, "Услуга не найдена", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         context.user_data["preview_service"] = key
         await _show_step(context)
         return
 
     if data.startswith("pick:"):
         if step != STEP_SERVICE:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
         key = data.split(":", 1)[1]
         service = _find_service(key)
         if not service:
-            await query.answer("Услуга не найдена", show_alert=True)
+            await _answer(query, "Услуга не найдена", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         context.user_data.pop("preview_service", None)
         context.user_data["service_key"] = service["key"]
         context.user_data["service_label"] = service.get("label", key)
@@ -1535,21 +1550,21 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if data.startswith("ext:"):
         if step != STEP_EXTRA:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
         parts = data.split(":")
         if len(parts) != 3:
-            await query.answer("Некорректная кнопка", show_alert=True)
+            await _answer(query, "Некорректная кнопка", show_alert=True)
             return
         try:
             index = int(parts[1])
         except ValueError:
-            await query.answer("Некорректная кнопка", show_alert=True)
+            await _answer(query, "Некорректная кнопка", show_alert=True)
             return
         extras = _service_steps(context)
         current_index = int(context.user_data.get("extra_index", 0))
         if index != current_index or not (0 <= index < len(extras)):
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
         item = extras[index]
         option = next(
@@ -1557,9 +1572,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             None,
         )
         if not option:
-            await query.answer("Вариант недоступен", show_alert=True)
+            await _answer(query, "Вариант недоступен", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         context.user_data.setdefault("extra_answers", {})[item["key"]] = option.get(
             "label", option.get("key")
         )
@@ -1568,9 +1583,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if data.startswith("bud:"):
         if step != STEP_BUDGET:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         key = data.split(":", 1)[1]
         budget = next((b for b in CONFIG["budgets"] if str(b.get("key")) == key), None)
         if not budget:
@@ -1583,18 +1598,18 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     if data == "skip:comment":
         if step != STEP_COMMENT:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         context.user_data["comment"] = ""
         await _show_step(context, STEP_CONFIRM)
         return
 
     if data.startswith("conf:"):
         if step != STEP_CONFIRM:
-            await query.answer("Сессия устарела. Нажмите /start.", show_alert=True)
+            await _answer(query, "Сессия устарела. Нажмите /start.", show_alert=True)
             return
-        await query.answer()
+        await _answer(query)
         if data == "conf:no":
             await _flow_edit(context, CONFIG["messages"]["cancel"])
             _clear_state(context, keep_flow=True)
@@ -1665,7 +1680,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         _clear_state(context, keep_flow=True)
         return
 
-    await query.answer()
+    await _answer(query)
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
