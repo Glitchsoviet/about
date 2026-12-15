@@ -1,0 +1,899 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Бот-менеджер заявок — интерактивное демо</title>
+<style>
+  :root {
+    --ink: #13233A;
+    --muted: #5A6E85;
+    --blue: #2AABEE;
+    --blue-deep: #1D78D6;
+    --line: #D6E0EC;
+    --bg: #F1F5FA;
+    --green: #16A34A;
+    --green-soft: #E8F7EE;
+    --orange: #EA7A1C;
+    --red: #E2504C;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body {
+    font-family: "Segoe UI", Arial, sans-serif;
+    color: var(--ink);
+    background:
+      radial-gradient(900px 520px at 8% -10%, rgba(42, 171, 238, 0.13), transparent 60%),
+      radial-gradient(760px 520px at 96% 108%, rgba(22, 163, 74, 0.10), transparent 60%),
+      var(--bg);
+  }
+  .stage {
+    width: 100%;
+    min-height: 100vh;
+    padding: 24px 38px;
+    display: grid;
+    grid-template-columns: 380px 396px 400px;
+    gap: 34px;
+    align-items: center;
+    justify-content: center;
+  }
+  .intro { align-self: center; padding-bottom: 10px; }
+  .kicker {
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: #1E7FA8;
+  }
+  h1 {
+    margin: 14px 0 14px;
+    font-size: 52px;
+    line-height: 1.03;
+    font-weight: 800;
+    letter-spacing: -1.2px;
+  }
+  .sub {
+    margin: 0 0 22px;
+    font-size: 18px;
+    line-height: 1.38;
+    color: #40566F;
+  }
+  .features { display: flex; flex-direction: column; gap: 12px; }
+  .feature { display: flex; gap: 11px; font-size: 16.5px; line-height: 1.28; font-weight: 600; color: #1D3652; }
+  .feature i {
+    flex: 0 0 auto;
+    width: 9px; height: 9px;
+    margin-top: 7px;
+    border-radius: 50%;
+    background: var(--blue);
+  }
+  .feature b { font-weight: 800; }
+  .pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  .pill {
+    padding: 8px 13px;
+    border-radius: 999px;
+    background: #E3EBF4;
+    color: #31506F;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+
+  .column-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 10px 14px;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: #6A8099;
+  }
+  .column-label span {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--blue);
+  }
+  .column-label.admin span { background: var(--green); }
+
+  .phone {
+    width: 396px;
+    height: 674px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 28px;
+    box-shadow: 0 18px 44px rgba(20, 42, 72, 0.13);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .chat-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 13px 16px;
+    border-bottom: 1px solid #E6EDF4;
+    background: linear-gradient(180deg, #FBFDFF, #F6FAFE);
+  }
+  .ava {
+    width: 40px; height: 40px;
+    border-radius: 50%;
+    background: linear-gradient(145deg, #49B9F1, #1D78D6);
+    color: #fff;
+    font-size: 19px;
+    font-weight: 800;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .chat-name { font-size: 18px; font-weight: 700; line-height: 1.1; }
+  .chat-status { display: flex; align-items: center; gap: 5px; margin-top: 2px; font-size: 13px; color: #2F9E6B; }
+  .chat-status i { width: 6px; height: 6px; border-radius: 50%; background: #2F9E6B; }
+  .messages {
+    flex: 1 1 auto;
+    padding: 12px 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+    background:
+      radial-gradient(420px 260px at 100% 0%, rgba(42, 171, 238, 0.06), transparent 70%),
+      #FFFFFF;
+  }
+  .sticker-wrap { display: flex; justify-content: flex-start; padding-left: 2px; height: 104px; }
+  .sticker {
+    width: 98px; height: 98px;
+    filter: drop-shadow(0 6px 10px rgba(20, 42, 72, 0.14));
+    transition: opacity 0.35s ease, transform 0.35s ease;
+  }
+  .sticker.out { opacity: 0; transform: scale(0.82) translateY(-4px); }
+  .bubble {
+    align-self: flex-start;
+    width: 100%;
+    padding: 11px 13px 12px;
+    border-radius: 16px 16px 16px 5px;
+    background: #EFF5FB;
+    border: 1px solid #DFE9F3;
+    font-size: 14.5px;
+    line-height: 1.34;
+    transition: box-shadow 0.25s ease;
+  }
+  .bubble.flash { animation: bubbleFlash 0.34s ease; }
+  @keyframes bubbleFlash {
+    0% { box-shadow: 0 0 0 0 rgba(42, 171, 238, 0.0); }
+    45% { box-shadow: 0 0 0 5px rgba(42, 171, 238, 0.16); }
+    100% { box-shadow: 0 0 0 0 rgba(42, 171, 238, 0.0); }
+  }
+  .progress {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 15px;
+    line-height: 1;
+    color: #1B78B8;
+    font-weight: 700;
+  }
+  .progress small { font-family: "Segoe UI", Arial, sans-serif; font-size: 12.5px; color: #5C7791; font-weight: 700; }
+  .q { font-weight: 600; color: #162B44; }
+  .subtle { color: var(--muted); font-size: 13px; }
+  .error { color: #C43A36; font-size: 13px; font-weight: 600; margin-top: 4px; }
+  .service-list { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; color: #36506C; }
+  .service-list b { color: #16344F; }
+  .price-row { margin-top: 9px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .chip { padding: 4px 9px; border-radius: 8px; background: #E1EDF8; color: #1D5F8E; font-size: 12.5px; font-weight: 700; }
+  .chip.green { background: var(--green-soft); color: #1B7344; }
+  .keys { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; }
+  .key {
+    appearance: none;
+    width: 100%;
+    min-height: 36px;
+    padding: 7px 10px;
+    border: 1px solid #BEDCF0;
+    border-radius: 10px;
+    background: #FFFFFF;
+    color: #1B78B8;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 0.15s ease, transform 0.12s ease, border-color 0.15s ease;
+  }
+  .key:hover { background: #F2FAFF; }
+  .key.tap, .key:active { background: #DDF2FF; border-color: var(--blue); transform: scale(0.985); }
+  .key.good { color: #197848; border-color: #B5DFC5; background: #F3FBF6; }
+  .key.danger { color: #B9413D; border-color: #F0C3C1; background: #FFF7F6; }
+  .key.muted { color: #50697F; border-color: #D6E1EC; }
+  .key[disabled] { opacity: 0.55; cursor: default; }
+  .user-row { display: flex; justify-content: flex-end; }
+  .user-bubble {
+    max-width: 82%;
+    padding: 8px 12px;
+    border-radius: 15px 15px 5px 15px;
+    background: #DDF2FF;
+    border: 1px solid #C4E5FA;
+    font-size: 14px;
+    font-weight: 600;
+    animation: popIn 0.22s ease;
+  }
+  .user-bubble.out { opacity: 0; transform: translateX(14px); transition: opacity 0.3s ease, transform 0.3s ease; }
+  @keyframes popIn { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+  .card-summary { margin-top: 8px; padding: 9px 10px; background: #FFFFFF; border: 1px solid #D8E3EE; border-radius: 10px; font-size: 13px; line-height: 1.4; color: #36506C; }
+  .card-summary b { color: #173149; }
+  .typing { display: none; align-items: center; gap: 4px; padding: 4px 4px 0; }
+  .typing.on { display: flex; }
+  .typing i { width: 6px; height: 6px; border-radius: 50%; background: #8FA9C2; animation: blink 1s infinite; }
+  .typing i:nth-child(2) { animation-delay: 0.15s; }
+  .typing i:nth-child(3) { animation-delay: 0.3s; }
+  @keyframes blink { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+  .admin-panel { width: 400px; align-self: center; }
+  .admin-chat {
+    min-height: 290px;
+    padding: 14px;
+    background: #FFFFFF;
+    border: 1px solid var(--line);
+    border-radius: 22px;
+    box-shadow: 0 18px 44px rgba(20, 42, 72, 0.10);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    transition: min-height 0.3s ease;
+  }
+  .admin-placeholder {
+    padding: 22px 14px;
+    text-align: center;
+    color: #8297AD;
+    font-size: 14px;
+    line-height: 1.5;
+    border: 1.5px dashed #D3DFEC;
+    border-radius: 16px;
+  }
+  .admin-placeholder b { display: block; color: #5B738C; font-size: 15px; margin-bottom: 4px; }
+  .admin-card {
+    padding: 14px 14px 15px;
+    border-radius: 16px 16px 16px 5px;
+    background: #EFF5FB;
+    border: 1px solid #DFE9F3;
+    font-size: 14px;
+    line-height: 1.42;
+    animation: cardIn 0.35s ease;
+  }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .admin-card .title { font-weight: 800; font-size: 15.5px; margin-bottom: 7px; color: #142C45; }
+  .admin-card .row { display: flex; gap: 6px; color: #36506C; }
+  .admin-card .row b { color: #173149; font-weight: 700; }
+  .status-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: #fff;
+    border: 1px solid #D8E3EE;
+    font-size: 13px;
+    font-weight: 700;
+    color: #21405E;
+  }
+  .status-line.accepted { background: #EEF6FF; border-color: #C6DFF7; color: #1D66A8; }
+  .status-line.in_progress { background: #FFF5E9; border-color: #F4D7B2; color: #A85B12; }
+  .status-line.done { background: var(--green-soft); border-color: #B7E1C7; color: #1B7344; }
+  .admin-keys { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
+  .admin-keys .key { width: auto; flex: 1 1 42%; }
+  .client-status { animation: popIn 0.25s ease; }
+  .status-big { font-weight: 700; font-size: 15px; margin-bottom: 3px; }
+  .divider-note { margin-top: 12px; text-align: center; font-size: 12.5px; color: #7A90A8; }
+
+  @media (max-width: 1280px) {
+    html, body { height: auto; overflow: auto; }
+    .stage { grid-template-columns: 1fr; gap: 26px; padding: 26px 18px 40px; }
+    .intro, .phone, .admin-panel { justify-self: center; width: 100%; max-width: 420px; }
+    h1 { font-size: 42px; }
+    .phone { height: 660px; }
+  }
+</style>
+</head>
+<body>
+<main class="stage">
+  <section class="intro">
+    <div class="kicker">Python · боты для бизнеса</div>
+    <h1>Бот-менеджер заявок</h1>
+    <p class="sub">Одна заявка — одно сообщение. Шаги меняются на месте, история чата остаётся чистой.</p>
+    <div class="features">
+      <div class="feature"><i></i><span><b>Прогресс-бар</b> и кнопка «Назад» на каждом шаге</span></div>
+      <div class="feature"><i></i><span><b>Витрина услуг</b>: описание, цена, срок — и кнопка «Выбрать»</span></div>
+      <div class="feature"><i></i><span><b>Живые статусы</b>: клиент видит смену статуса в своём сообщении</span></div>
+      <div class="feature"><i></i><span><b>Стикеры, /tour, CSV и вебхук</b> для Google Sheets и CRM</span></div>
+      <div class="feature"><i></i><span><b>Платформы</b>: Telegram, VK, MAX, Discord или сайт</span></div>
+    </div>
+    <div class="pills">
+      <div class="pill">Telegram · VK · MAX</div>
+      <div class="pill">Discord · сайт</div>
+      <div class="pill">152-ФЗ</div>
+      <div class="pill">CSV</div>
+      <div class="pill">Webhook</div>
+    </div>
+  </section>
+
+  <section>
+    <div class="column-label"><span></span>Чат клиента</div>
+    <div class="phone">
+      <div class="chat-head">
+        <div class="ava">Z</div>
+        <div>
+          <div class="chat-name">Zgrkcubot</div>
+          <div class="chat-status"><i></i>бот · онлайн</div>
+        </div>
+      </div>
+      <div class="messages" id="messages">
+        <div class="sticker-wrap" id="stickerWrap">
+          <img class="sticker" id="sticker" src="../landing-demo/bot/assets/stickers/hello.webp" alt="">
+        </div>
+        <div class="typing" id="typing"><i></i><i></i><i></i></div>
+        <div class="bubble" id="bubble">
+          <div id="bubbleBody"></div>
+          <div class="keys" id="keys"></div>
+        </div>
+        <div id="userRows"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="admin-panel">
+    <div class="column-label admin"><span></span>Чат администратора</div>
+    <div class="admin-chat" id="adminChat">
+      <div class="admin-placeholder" id="adminPlaceholder">
+        <b>Карточка заявки</b>
+        Появится здесь после отправки анкеты. Статус можно менять кнопками — сообщение клиента обновится автоматически.
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  const TOTAL = 7;
+  const $ = (id) => document.getElementById(id);
+  const bubble = $("bubble");
+  const bubbleBody = $("bubbleBody");
+  const keys = $("keys");
+  const userRows = $("userRows");
+  const typing = $("typing");
+  const sticker = $("sticker");
+  const adminChat = $("adminChat");
+  const adminPlaceholder = $("adminPlaceholder");
+  const params = new URLSearchParams(location.search);
+  const AUTO = params.get("auto") === "1";
+  const SPEED = Number(params.get("speed") || 1);
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms / SPEED));
+
+  const services = {
+    bot: {
+      label: "Telegram-бот",
+      price: "от 3 000 ₽",
+      term: "3–5 дней",
+      description: "Анкета, согласие 152-ФЗ, карточка менеджеру с кнопками и статусами, экспорт CSV, исходники и README."
+    },
+    parser: {
+      label: "Парсер / сбор данных",
+      price: "от 3 000 ₽",
+      term: "2–5 дней",
+      description: "Сбор данных с сайтов в Excel, Google Sheets или JSON, чистка и выгрузка по расписанию."
+    },
+    auto: {
+      label: "Автоматизация Excel",
+      price: "от 3 000 ₽",
+      term: "2–4 дня",
+      description: "Обработка таблиц и файлов, отчёты, сведение данных, автоматизация рутины."
+    },
+    other: {
+      label: "Другое",
+      price: "по договорённости",
+      term: "обсудим",
+      description: "Опишите задачу — предложу решение, срок и стоимость."
+    }
+  };
+
+  const state = {
+    step: "welcome",
+    status: "new",
+    serviceKey: "bot",
+    platform: "Telegram",
+    integration: "Карточка в Telegram",
+    budget: "3–10 000 ₽",
+    comment: false,
+    leadSubmitted: false,
+    done: false
+  };
+
+  const bar = (n) => `<div class="progress"><code>${"▰▰".repeat(n)}${"▱▱".repeat(TOTAL - n)}</code><small>${n}/${TOTAL}</small></div>`;
+
+  function render(html, buttons) {
+    bubbleBody.innerHTML = html;
+    keys.innerHTML = "";
+    (buttons || []).forEach((item) => {
+      const b = document.createElement("button");
+      b.className = "key " + (item.kind || "");
+      b.type = "button";
+      b.dataset.action = item.action;
+      b.textContent = item.label;
+      keys.appendChild(b);
+    });
+    bubble.classList.remove("flash");
+    void bubble.offsetWidth;
+    bubble.classList.add("flash");
+  }
+
+  function showUser(text) {
+    const row = document.createElement("div");
+    row.className = "user-row";
+    row.innerHTML = `<div class="user-bubble"></div>`;
+    row.firstChild.textContent = text;
+    userRows.appendChild(row);
+    return row;
+  }
+
+  async function sendUser(text, pause) {
+    const row = showUser(text);
+    await wait(pause || 520);
+    row.firstChild.classList.add("out");
+    await wait(300);
+    row.remove();
+  }
+
+  async function typingPause() {
+    typing.classList.add("on");
+    await wait(520);
+    typing.classList.remove("on");
+  }
+
+  function setSticker(src, small) {
+    sticker.classList.add("out");
+    setTimeout(() => {
+      sticker.src = src;
+      sticker.style.width = small ? "84px" : "98px";
+      sticker.style.height = small ? "84px" : "98px";
+      sticker.classList.remove("out");
+    }, 260);
+  }
+
+  function stepWelcome() {
+    state.step = "welcome";
+    render(
+      `<div class="q">Добро пожаловать! Я помогу оставить заявку на услуги.</div>
+       <div class="subtle" style="margin-top:6px">Анкета из 7 шагов · 152-ФЗ · ответ в этом же чате</div>`,
+      [{ label: "Оставить заявку", action: "start" }]
+    );
+  }
+
+  function stepConsent() {
+    state.step = "consent";
+    render(
+      `<div class="q">Для оформления заявки понадобятся имя и телефон.</div>
+       <div class="subtle" style="margin-top:6px">Нажимая «Согласен», вы даёте согласие на обработку персональных данных в соответствии с 152-ФЗ.</div>`,
+      [
+        { label: "Согласен", action: "consent_yes", kind: "good" },
+        { label: "Не согласен", action: "consent_no", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepName() {
+    state.step = "name";
+    render(
+      `${bar(1)}<div class="q">Как вас зовут?</div>`,
+      [
+        { label: "👤 Иван Петров", action: "name_auto" },
+        { label: "⬅️ Назад", action: "consent_yes", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepPhone(error) {
+    state.step = "phone";
+    render(
+      `${bar(2)}<div class="q">Ваш телефон для связи:</div>
+       ${error ? `<div class="error">Неверный номер. Введите телефон в формате +7 999 123-45-67 или 8 999 123-45-67.</div>` : `<div class="subtle" style="margin-top:4px">Проверю формат и приведу к +7</div>`}`,
+      [
+        { label: "8 999 123-45-67", action: "phone_ok", kind: "good" },
+        { label: "123 — проверить ошибку", action: "phone_wrong", kind: "muted" },
+        { label: "⬅️ Назад", action: "name_auto", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepService() {
+    state.step = "service";
+    const list = Object.entries(services)
+      .map(([key, item]) => `<li><b>${item.label}</b> — ${item.price}</li>`)
+      .join("");
+    render(
+      `${bar(3)}<div class="q">Что нужно сделать?</div>
+       <ul class="service-list">${list}</ul>`,
+      [
+        { label: "Telegram-бот", action: "svc:bot" },
+        { label: "Парсер / сбор данных", action: "svc:parser" },
+        { label: "Автоматизация Excel", action: "svc:auto" },
+        { label: "Другое", action: "svc:other" },
+        { label: "⬅️ Назад", action: "name_auto", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepPreview() {
+    state.step = "preview";
+    const item = services[state.serviceKey] || services.bot;
+    render(
+      `${bar(3)}<div class="q">🧩 ${item.label}</div>
+       <div style="margin-top:6px">${item.description}</div>
+       <div class="price-row"><span class="chip">${item.price}</span><span class="chip green">${item.term}</span></div>
+       <div class="subtle" style="margin-top:8px">Выбрать эту услугу?</div>`,
+      [
+        { label: "✅ Выбрать", action: "pick", kind: "good" },
+        { label: "🔁 Другие услуги", action: "svc:list" },
+        { label: "⬅️ Назад", action: "back:service", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepPlatform() {
+    state.step = "platform";
+    render(
+      `${bar(4)}<div class="q">На какой платформе нужен бот?</div>`,
+      [
+        { label: "Telegram", action: "platform:telegram" },
+        { label: "ВКонтакте", action: "platform:vk" },
+        { label: "MAX", action: "platform:max" },
+        { label: "Discord", action: "platform:discord" },
+        { label: "Сайт", action: "platform:site" },
+        { label: "⬅️ Назад", action: "back:service", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepIntegration() {
+    state.step = "integration";
+    render(
+      `${bar(5)}<div class="q">Куда отправлять заявки?</div>`,
+      [
+        { label: "Карточка в Telegram", action: "integration:card" },
+        { label: "Google Sheets", action: "integration:sheets" },
+        { label: "CRM (Bitrix24 / amoCRM)", action: "integration:crm" },
+        { label: "Вебхук / свой сервис", action: "integration:webhook" },
+        { label: "⬅️ Назад", action: "back:platform", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepBudget() {
+    state.step = "budget";
+    render(
+      `${bar(6)}<div class="q">Ваш бюджет на проект?</div>`,
+      [
+        { label: "до 3 000 ₽", action: "budget:under" },
+        { label: "3–10 000 ₽", action: "budget:3_10k" },
+        { label: "10–30 000 ₽", action: "budget:10_30k" },
+        { label: "обсудить", action: "budget:discuss" },
+        { label: "⬅️ Назад", action: "back:platform", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepComment() {
+    state.step = "comment";
+    render(
+      `${bar(7)}<div class="q">Комментарий к заявке (можно пропустить)</div>`,
+      [
+        { label: "Пропустить", action: "skip:comment" },
+        { label: "⬅️ Назад", action: "back:budget", kind: "muted" }
+      ]
+    );
+  }
+
+  function stepConfirm() {
+    state.step = "confirm";
+    const service = services[state.serviceKey] || services.bot;
+    render(
+      `${bar(7)}<div class="q">Подтвердить отправку заявки?</div>
+       <div class="card-summary">
+         <b>Иван Петров</b><br>
+         +7 999 123-45-67<br>
+         ${service.label}<br>
+         Платформа: ${state.platform}<br>
+         Интеграция: ${state.integration}<br>
+         Бюджет: ${state.budget}<br>
+         Комментарий: без комментария
+       </div>`,
+      [
+        { label: "✅ Отправить", action: "submit", kind: "good" },
+        { label: "✏️ Заполнить заново", action: "restart", kind: "muted" }
+      ]
+    );
+  }
+
+  function statusMessage() {
+    const base = "Заявка №A1B2";
+    if (state.status === "new") return { icon: "🟡", title: "Заявка отправлена", status: "Новая", extra: "Спасибо! Я свяжусь с вами в ближайшее время." };
+    if (state.status === "accepted") return { icon: "🔵", title: `${base} принята`, status: "Принята", extra: "Менеджер свяжется с вами в ближайшее время." };
+    if (state.status === "in_progress") return { icon: "🟠", title: `${base} в работе`, status: "В работе", extra: "Специалист уже занимается вашей задачей." };
+    if (state.status === "done") return { icon: "🟢", title: `${base} выполнена`, status: "Выполнена", extra: "Спасибо за обращение!" };
+    return { icon: "🔴", title: `${base} отклонена`, status: "Отклонена", extra: "Если это ошибка — оставьте новую заявку." };
+  }
+
+  function renderClientStatus() {
+    state.step = "status";
+    const info = statusMessage();
+    render(
+      `<div class="client-status">
+         <div class="status-big">${info.icon} ${info.title}</div>
+         <div>Статус: <b>${info.status}</b></div>
+         <div class="subtle" style="margin-top:7px">${info.extra}</div>
+       </div>`,
+      []
+    );
+    if (state.status === "done") {
+      keys.innerHTML = `<button class="key muted" type="button" data-action="restart">Оставить новую заявку</button>`;
+    }
+  }
+
+  function adminButtonsHtml() {
+    if (state.status === "new") {
+      return `<button class="key good" data-admin="accepted">✅ Принять</button>
+              <button class="key danger" data-admin="rejected">❌ Отклонить</button>
+              <button class="key" data-admin="contact">💬 Связаться</button>`;
+    }
+    if (state.status === "accepted") {
+      return `<button class="key" data-admin="in_progress">🛠 В работу</button>
+              <button class="key danger" data-admin="rejected">❌ Отклонить</button>
+              <button class="key" data-admin="contact">💬 Связаться</button>`;
+    }
+    if (state.status === "in_progress") {
+      return `<button class="key good" data-admin="done">🏁 Выполнена</button>
+              <button class="key danger" data-admin="rejected">❌ Отклонить</button>
+              <button class="key" data-admin="contact">💬 Связаться</button>`;
+    }
+    if (state.status === "rejected") {
+      return `<button class="key" data-admin="new">↩️ Вернуть</button>
+              <button class="key" data-admin="contact">💬 Связаться</button>`;
+    }
+    return `<button class="key muted" disabled>🏁 Выполнена</button>
+            <button class="key" data-admin="contact">💬 Связаться</button>`;
+  }
+
+  function statusLabel() {
+    return { new: "🟡 Новая", accepted: "🔵 Принята", in_progress: "🟠 В работе", done: "🟢 Выполнена", rejected: "🔴 Отклонена" }[state.status];
+  }
+
+  function renderAdmin() {
+    adminPlaceholder.remove();
+    let card = adminChat.querySelector(".admin-card");
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "admin-card";
+      adminChat.appendChild(card);
+    }
+    const service = services[state.serviceKey] || services.bot;
+    card.innerHTML = `
+      <div class="title">📋 Новая заявка №A1B2</div>
+      <div class="row"><b>Имя:</b> Иван Петров</div>
+      <div class="row"><b>Телефон:</b> +7 999 123-45-67</div>
+      <div class="row"><b>Услуга:</b> ${service.label}</div>
+      <div class="row"><b>Платформа:</b> ${state.platform}</div>
+      <div class="row"><b>Интеграция:</b> ${state.integration}</div>
+      <div class="row"><b>Бюджет:</b> ${state.budget}</div>
+      <div class="row"><b>Комментарий:</b> без комментария</div>
+      <div class="status-line ${state.status}">Статус: ${statusLabel()}</div>
+      <div class="admin-keys" id="adminKeys">${adminButtonsHtml()}</div>
+    `;
+    card.querySelectorAll("[data-admin]").forEach((btn) => {
+      btn.addEventListener("click", () => handleAdmin(btn.dataset.admin));
+    });
+    if (state.status === "done") {
+      card.style.animation = "none";
+      void card.offsetWidth;
+      card.style.animation = "cardIn 0.3s ease";
+    }
+  }
+
+  function applyAdminStatus(status) {
+    const allowed = {
+      new: ["accepted", "rejected", "contact"],
+      accepted: ["in_progress", "rejected", "contact"],
+      in_progress: ["done", "rejected", "contact"],
+      done: ["contact"],
+      rejected: ["new", "contact"]
+    };
+    if (!allowed[state.status] || !allowed[state.status].includes(status)) return false;
+    if (status === "contact") {
+      adminPlaceholder.remove();
+      let note = adminChat.querySelector(".admin-contact");
+      if (!note) {
+        note = document.createElement("div");
+        note.className = "admin-contact";
+        note.style.cssText = "margin-top:11px;padding:10px 12px;border-radius:11px;background:#FFFFFF;border:1px solid #D8E3EE;font-size:13.5px;line-height:1.45;color:#36506C;animation:popIn .25s ease";
+        adminChat.querySelector(".admin-card").appendChild(note);
+      }
+      note.innerHTML = "<b>Контакт клиента:</b><br>Иван Петров · +7 999 123-45-67<br>Telegram: @ivan";
+      return false;
+    }
+    const old = adminChat.querySelector(".admin-contact");
+    if (old) old.remove();
+    state.status = status;
+    if (state.leadSubmitted) {
+      renderAdmin();
+      renderClientStatus();
+    }
+    return true;
+  }
+
+  function handleAdmin(status) {
+    if (state.done && status !== "contact") return;
+    const changed = applyAdminStatus(status);
+    if (changed && status === "done") state.done = true;
+  }
+
+  async function submitLead() {
+    state.leadSubmitted = true;
+    state.status = "new";
+    state.done = false;
+    setSticker("../landing-demo/bot/assets/stickers/accepted.webp", true);
+    renderClientStatus();
+    await typingPause();
+    renderAdmin();
+  }
+
+  async function handleAction(action) {
+    if (action === "start") return stepConsent();
+    if (action === "restart") {
+      state.leadSubmitted = false; state.done = false; state.status = "new";
+      setSticker("../landing-demo/bot/assets/stickers/hello.webp", false);
+      return stepWelcome();
+    }
+    if (action === "consent_yes") return stepName();
+    if (action === "consent_no") {
+      return render(`<div class="q">Хорошо, данные не сохраняю.</div><div class="subtle" style="margin-top:6px">Если надумаете — нажмите «Оставить заявку».</div>`, [{ label: "Оставить заявку", action: "start" }]);
+    }
+    if (action === "name_auto") {
+      await sendUser("Иван Петров", 480);
+      await typingPause();
+      return stepPhone(false);
+    }
+    if (action === "phone_wrong") {
+      await sendUser("123", 420);
+      await typingPause();
+      return stepPhone(true);
+    }
+    if (action === "phone_ok") {
+      await sendUser("8 999 123-45-67", 520);
+      await typingPause();
+      return stepService();
+    }
+    if (action === "svc:list") { await typingPause(); return stepService(); }
+    if (action.startsWith("svc:")) {
+      const key = action.split(":")[1];
+      if (!services[key]) return;
+      state.serviceKey = key;
+      await typingPause();
+      return stepPreview();
+    }
+    if (action === "back:service") return stepService();
+    if (action === "pick") { await typingPause(); return stepPlatform(); }
+    if (action === "back:platform") return stepPlatform();
+    if (action.startsWith("platform:")) {
+      const label = { telegram: "Telegram", vk: "ВКонтакте", max: "MAX", discord: "Discord", site: "Сайт" }[action.split(":")[1]] || action.split(":")[1];
+      state.platform = label;
+      await sendUser(label, 480);
+      await typingPause();
+      return stepIntegration();
+    }
+    if (action.startsWith("integration:")) {
+      const label = { card: "Карточка в Telegram", sheets: "Google Sheets", crm: "CRM (Bitrix24 / amoCRM)", webhook: "Вебхук / свой сервис" }[action.split(":")[1]] || action.split(":")[1];
+      state.integration = label;
+      await sendUser(label, 520);
+      await typingPause();
+      return stepBudget();
+    }
+    if (action === "back:budget") return stepBudget();
+    if (action.startsWith("budget:")) {
+      state.budget = { under: "до 3 000 ₽", "3_10k": "3–10 000 ₽", "10_30k": "10–30 000 ₽", discuss: "обсудить" }[action.split(":")[1]];
+      await sendUser(state.budget, 520);
+      await typingPause();
+      return stepComment();
+    }
+    if (action === "skip:comment") {
+      await typingPause();
+      return stepConfirm();
+    }
+    if (action === "submit") {
+      return submitLead();
+    }
+  }
+
+  keys.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-action]");
+    if (!btn) return;
+    handleAction(btn.dataset.action);
+  });
+
+  async function runAuto() {
+    document.body.style.pointerEvents = "none";
+    await wait(700);
+    const clickKey = async (action, pause) => {
+      const btn = keys.querySelector(`[data-action="${action}"]`);
+      if (btn) {
+        btn.classList.add("tap");
+        await wait(360);
+        btn.classList.remove("tap");
+      }
+      await handleAction(action);
+      await wait(pause || 420);
+    };
+    await clickKey("start", 500);
+    await clickKey("consent_yes", 450);
+    await clickKey("name_auto", 620);
+    await sendUser("123", 420);
+    await typingPause();
+    stepPhone(true);
+    await wait(900);
+    await sendUser("8 999 123-45-67", 520);
+    await typingPause();
+    stepService();
+    await wait(450);
+    await clickKey("svc:bot", 520);
+    await clickKey("pick", 520);
+    await clickKey("platform:telegram", 620);
+    await clickKey("integration:card", 620);
+    await clickKey("budget:3_10k", 620);
+    await clickKey("skip:comment", 520);
+    await clickKey("submit", 900);
+    const clickAdmin = async (status, pause) => {
+      const btn = adminChat.querySelector(`[data-admin="${status}"]`);
+      if (btn) {
+        btn.classList.add("tap");
+        await wait(420);
+        btn.classList.remove("tap");
+      }
+      await handleAdmin(status);
+      await wait(pause || 700);
+    };
+    await clickAdmin("accepted", 800);
+    await clickAdmin("in_progress", 900);
+    await clickAdmin("done", 1100);
+    state.done = true;
+    document.body.classList.add("done");
+    window.__demoDone = true;
+  }
+
+  const PHOTO = params.get("state");
+  stepWelcome();
+  if (PHOTO === "preview") {
+    state.serviceKey = "bot";
+    stepPreview();
+  } else if (PHOTO === "confirm") {
+    state.serviceKey = "bot";
+    state.platform = "Telegram";
+    state.integration = "Карточка в Telegram";
+    state.budget = "3–10 000 ₽";
+    stepConfirm();
+  } else if (PHOTO === "done") {
+    state.serviceKey = "bot";
+    state.platform = "Telegram";
+    state.integration = "Карточка в Telegram";
+    state.budget = "3–10 000 ₽";
+    state.leadSubmitted = true;
+    state.status = "done";
+    state.done = true;
+    sticker.src = "../landing-demo/bot/assets/stickers/accepted.webp";
+    sticker.style.width = "84px";
+    sticker.style.height = "84px";
+    renderClientStatus();
+    renderAdmin();
+    document.body.classList.add("done");
+  } else if (AUTO) {
+    runAuto();
+  } else {
+    document.body.classList.add("interactive");
+  }
+})();
+</script>
+</body>
+</html>

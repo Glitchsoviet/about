@@ -13,6 +13,10 @@
   "button_all_questions": "Все вопросы",
   "button_back": "Назад",
   "webhook_url": "",
+  "stickers": {
+    "start": "assets/stickers/hello.webp",
+    "submitted": "assets/stickers/accepted.webp"
+  },
   "statuses": {
     "new": {"label": "🟡 Новая", "client": "🟡 Заявка №{number} отправлена.\nСтатус: Новая\n\n{received}"},
     "accepted": {"label": "🔵 Принята", "client": "🔵 Заявка №{number} принята.\nСтатус: Принята\n\nМенеджер свяжется с вами в ближайшее время."},
@@ -65,6 +69,18 @@
             {"key": "discord", "label": "Discord"},
             {"key": "site", "label": "Сайт"},
             {"key": "other", "label": "Другое"}
+          ]
+        },
+        {
+          "key": "integration",
+          "title": "Интеграция",
+          "question": "Куда отправлять заявки?",
+          "options": [
+            {"key": "card", "label": "Карточка в Telegram"},
+            {"key": "sheets", "label": "Google Sheets"},
+            {"key": "crm", "label": "CRM (Bitrix24 / amoCRM)"},
+            {"key": "webhook", "label": "Вебхук / свой сервис"},
+            {"key": "unsure", "label": "Пока не знаю"}
           ]
         }
       ]

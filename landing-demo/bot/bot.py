@@ -43,7 +43,7 @@ LOG_FILE = BASE_DIR / "bot_log.txt"
 EXPORT_PATH = DATA_DIR / "applications.csv"
 EXPORT_BACKUP_PATH = DATA_DIR / "applications.csv.bak"
 
-BOT_VERSION = "5.0.0"
+BOT_VERSION = "5.1.0"
 RATE_LIMIT_MAX = 20
 RATE_LIMIT_WINDOW = 60.0
 TOTAL_STEPS = 5
@@ -178,6 +178,10 @@ def load_config() -> Dict[str, Any]:
     data.setdefault("consent_button_no", "Не согласен")
     data.setdefault("privacy_url", "")
     data.setdefault("webhook_url", "")
+    if not isinstance(data.get("stickers"), dict):
+        data["stickers"] = {}
+    data["stickers"].setdefault("start", "assets/stickers/hello.webp")
+    data["stickers"].setdefault("submitted", "assets/stickers/accepted.webp")
     if not isinstance(data.get("statuses"), dict):
         data["statuses"] = {}
     defaults_statuses = {
@@ -727,6 +731,39 @@ async def _typing(context: ContextTypes.DEFAULT_TYPE, chat_id: Any) -> None:
         pass
 
 
+def _sticker_file(key: str) -> Optional[Path]:
+    rel = str((CONFIG.get("stickers") or {}).get(key) or "").strip()
+    if not rel:
+        return None
+    path = (BASE_DIR / rel).resolve()
+    try:
+        path.relative_to(BASE_DIR.resolve())
+    except ValueError:
+        return None
+    return path if path.is_file() else None
+
+
+async def _send_sticker(context: ContextTypes.DEFAULT_TYPE, chat_id: Any, key: str) -> None:
+    path = _sticker_file(key)
+    if not path or not chat_id:
+        return
+    chat_data = getattr(context, "chat_data", None)
+    if chat_data is not None:
+        old_chat = chat_data.pop("sticker_chat_id", None)
+        old_mid = chat_data.pop("sticker_msg_id", None)
+        if old_chat and old_mid:
+            await _delete_message(context, old_chat, old_mid)
+    try:
+        with path.open("rb") as file:
+            sent = await context.bot.send_sticker(chat_id=chat_id, sticker=file)
+        sent_chat, sent_mid = _extract_ids(sent)
+        if chat_data is not None and sent_mid:
+            chat_data["sticker_chat_id"] = sent_chat
+            chat_data["sticker_msg_id"] = sent_mid
+    except Exception:
+        logger.debug("Не удалось отправить стикер %s", key, exc_info=True)
+
+
 async def _react(
     context: ContextTypes.DEFAULT_TYPE,
     chat_id: Any,
@@ -854,6 +891,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if chat_id and message_id:
         context.user_data["flow_chat_id"] = chat_id
         context.user_data["flow_msg_id"] = message_id
+    await _send_sticker(context, chat_id or update.effective_chat.id, "start")
     await _delete_incoming(context, update)
 
 
@@ -1232,7 +1270,7 @@ def _tour_slides() -> List[str]:
         "<b>Анкета с прогрессом</b>\n\n"
         f"<code>{bar}</code> 4/6\n\n"
         + html.escape(str(questions.get("service", "Что нужно сделать?")))
-        + "\n\nШаги подстраиваются под услугу: у бота спрашивается платформа, у парсера — что собрать. Кнопка «Назад» есть на каждом шаге.",
+        + "\n\nШаги подстраиваются под услугу: у бота спрашивается платформа и интеграция, у парсера — что собрать. Кнопка «Назад» есть на каждом шаге.",
         "<b>Карточка администратору</b>\n\nВ заявке есть номер, контакты, услуга, детали, бюджет и комментарий.\nКнопки: «Принять», «Отклонить», «Связаться».\n\nКлиенту приходит сообщение с тем же номером заявки.",
         "<b>Живые статусы</b>\n\n"
         + html.escape(status_line)
@@ -1617,6 +1655,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         else:
             final_text = "Не удалось отправить заявку. Попробуйте позже или напишите /start."
         await _flow_edit(context, final_text)
+        await _send_sticker(context, record.get("client_chat_id"), "submitted")
         await _react(
             context,
             record.get("client_chat_id"),
